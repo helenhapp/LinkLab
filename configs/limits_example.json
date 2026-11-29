@@ -1,0 +1,22 @@
+{
+  "scenario": "single",
+  "angle_set": "Set_1",
+  "mode": "phase1",
+  "n_harmonics": 3,
+  "use_drive_1": true,
+  "use_drive_2": true,
+  "drive_setup": {
+    "base": "standard",
+    "drive_2": {
+      "initial": {"theta_deg": 60},
+      "theta_bounds_deg": [0, 120]
+    }
+  },
+  "limits": {
+    "alpha_1_range_deg": [-45, 45],
+    "alpha_2_range_deg": [0, 100],
+    "max_d_alpha_1": 1.5,
+    "max_d_alpha_2": 1.5,
+    "max_u_1": 80
+  }
+}

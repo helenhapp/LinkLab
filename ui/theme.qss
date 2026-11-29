@@ -1,0 +1,629 @@
+/* ===== Глобальні базові стилі ===== */
+* {
+    font-family: "Inter 18pt";
+    color: #1E1F24;
+    outline: none;
+}
+
+QMainWindow, #AppShell {
+    background-color: #A3DDD4;
+}
+
+/* Верхня та нижня бірюзові рамки */
+#TopBar {
+    background-color: #A3DDD4;
+}
+
+#BottomBar {
+    background-color: #59B8AC;
+}
+
+#BrandTitle {
+    font-family: "Poppins", "Inter 18pt";
+    font-size: 18px;
+    font-weight: 700;
+    color: #007E73;
+}
+
+/* ===== Картки панелей (лівий сайдбар + робочі колонки) ===== */
+#SidebarCard {
+    background-color: #F3FBF9;
+    border-radius: 10px;
+}
+
+#ContentCard, #ListCard, #LeftPanelCard, #RightPanelCard {
+    background-color: #FCFCFD;
+    border-radius: 10px;
+}
+
+#PanelHeader {
+    background-color: #F3FBF9;
+    border-top-left-radius: 10px;
+    border-top-right-radius: 10px;
+    border-bottom: 1px solid #A3DDD4;
+}
+
+/* ===== Навігація в лівому сайдбарі ===== */
+QPushButton#NavButton {
+    text-align: left;
+    padding: 10px 14px;
+    border: none;
+    border-radius: 8px;
+    background-color: transparent;
+    font-size: 16px;
+    font-weight: 400;
+    color: #1E1F24;
+}
+
+QPushButton#NavButton:hover {
+    background-color: #E0F8F4;
+}
+
+QPushButton#NavButton[active="true"] {
+    background-color: #B9EAE2;
+    color: #113C38;
+    font-weight: 600;
+}
+
+/* ===== Заголовки (Poppins) ===== */
+#HeroTitle {
+    font-family: "Poppins", "Inter 18pt";
+    font-size: 62px;
+    font-weight: 700;
+    color: #007E73;
+}
+
+#PageTitle {
+    font-family: "Poppins", "Inter 18pt";
+    font-size: 26px;
+    font-weight: 700;
+    color: #1E1F24;
+}
+
+#SectionTitle {
+    font-family: "Poppins", "Inter 18pt";
+    font-size: 19px;
+    font-weight: 700;
+    color: #1E1F24;
+}
+
+#MetricBig {
+    font-family: "Poppins", "Inter 18pt";
+    font-size: 40px;
+    font-weight: 700;
+    color: #007E73;
+}
+
+#SubText, #FieldLabel {
+    font-size: 14px;
+    color: #62636C;
+}
+
+#TealHeader {
+    font-size: 15px;
+    font-weight: 600;
+    color: #007E73;
+}
+
+#TealParam {
+    font-size: 16px;
+    font-weight: 700;
+    color: #007E73;
+}
+
+QLabel#EnergyBadge {
+    background-color: #E6F8F5;
+    color: #007A70;
+    border: 1px solid #A7E3DA;
+    border-radius: 13px;
+    padding: 0px 10px;
+    font-family: "Inter 18pt";
+    font-size: 13px;
+    font-weight: 600;
+}
+
+#InfoBanner {
+    background-color: #F3FBF9;
+    border: 1px solid #A3DDD4;
+    border-radius: 8px;
+    padding: 10px 12px;
+    font-size: 14px;
+    color: #113C38;
+}
+
+#ErrorBanner {
+    background-color: #FFF7F2;
+    border: 1px solid #F0A87A;
+    border-radius: 8px;
+    padding: 10px 12px;
+    font-size: 14px;
+    color: #CC4E00;
+}
+
+/* ===== Кнопки ===== */
+QPushButton#PrimaryButton {
+    background-color: #0D9488;
+    color: #FFFFFF;
+    border: none;
+    border-radius: 7px;
+    padding: 8px 18px;
+    font-size: 15px;
+    font-weight: 600;
+}
+
+QPushButton#PrimaryButton:hover {
+    background-color: #00897C;
+}
+
+QPushButton#PrimaryButton:disabled {
+    background-color: #B9BBC6;
+    color: #FCFCFD;
+}
+
+QPushButton#SecondaryButton {
+    background-color: #FFFFFF;
+    color: #1E1F24;
+    border: 1px solid #B9BBC6;
+    border-radius: 7px;
+    padding: 7px 16px;
+    font-size: 15px;
+    font-weight: 500;
+}
+
+QPushButton#SecondaryButton:hover {
+    background-color: #F9F9FB;
+    border-color: #8B8D98;
+}
+
+QPushButton#OutlineTealButton {
+    background-color: #FFFFFF;
+    color: #007E73;
+    border: 1px solid #59B8AC;
+    border-radius: 7px;
+    padding: 7px 15px;
+    font-size: 15px;
+    font-weight: 600;
+}
+
+QPushButton#OutlineTealButton:hover {
+    background-color: #E0F8F4;
+}
+
+QPushButton#DangerOutlineButton {
+    background-color: #FFFFFF;
+    color: #CC4E00;
+    border: 1px solid #F0A87A;
+    border-radius: 7px;
+    padding: 7px 15px;
+    font-size: 15px;
+    font-weight: 600;
+}
+
+QPushButton#DangerOutlineButton:hover {
+    background-color: #FFF7F2;
+}
+
+QPushButton#DangerSolidButton {
+    background-color: #CC4E00;
+    color: #FFFFFF;
+    border: none;
+    border-radius: 7px;
+    padding: 8px 18px;
+    font-size: 15px;
+    font-weight: 600;
+}
+
+QPushButton#DangerSolidButton:hover {
+    background-color: #B54400;
+}
+
+QPushButton#IconButton {
+    background-color: #FFFFFF;
+    border: 1px solid #86CDC3;
+    border-radius: 7px;
+    padding: 6px 10px;
+    color: #007E73;
+}
+
+QPushButton#IconButton:hover {
+    background-color: #E0F8F4;
+}
+
+QPushButton#AddListButton {
+    background-color: #FFFFFF;
+    color: #62636C;
+    border: 1px solid #CDCED7;
+    border-radius: 7px;
+    padding: 8px 14px;
+    font-size: 15px;
+    font-weight: 600;
+}
+
+QPushButton#AddListButton:hover {
+    background-color: #F3FBF9;
+    border-color: #59B8AC;
+    color: #007E73;
+}
+
+/* ===== Вкладки результатів ===== */
+QPushButton#ResultTab {
+    background-color: transparent;
+    border: none;
+    border-radius: 7px;
+    padding: 7px 14px;
+    font-size: 15px;
+    font-weight: 500;
+    color: #1E1F24;
+}
+
+QPushButton#ResultTab:hover {
+    background-color: #E0F8F4;
+}
+
+QPushButton#ResultTab[active="true"] {
+    background-color: #B9EAE2;
+    color: #007E73;
+    font-weight: 600;
+}
+
+/* ===== Поля вводу, спінери та списки ===== */
+QLineEdit, QSpinBox, QComboBox {
+    background-color: #FFFFFF;
+    border: 1px solid #CDCED7;
+    border-radius: 7px;
+    padding: 7px 10px;
+    font-size: 15px;
+    color: #1E1F24;
+}
+
+QLineEdit:focus, QSpinBox:focus, QComboBox:focus {
+    border: 1.5px solid #0D9488;
+}
+
+QLineEdit:disabled, QSpinBox:disabled, QComboBox:disabled {
+    background-color: #EFF0F3;
+    border-color: #D8D9E0;
+    color: #8B8D98;
+}
+
+QLineEdit[invalid="true"], QFrame#UnitInputBox[invalid="true"], QFrame#RangeInputBox[invalid="true"] {
+    border: 1.5px solid #CC4E00;
+    background-color: #FFF7F2;
+}
+
+QFrame#UnitInputBox, QFrame#RangeInputBox {
+    background-color: #FFFFFF;
+    border: 1px solid #CDCED7;
+    border-radius: 7px;
+}
+
+QFrame#UnitInputBox[focused="true"], QFrame#RangeInputBox[focused="true"] {
+    border: 1.5px solid #0D9488;
+}
+
+QFrame#UnitInputBox[disabled="true"], QFrame#RangeInputBox[disabled="true"] {
+    background-color: #EFF0F3;
+    border-color: #D8D9E0;
+}
+
+QFrame#UnitInputBox QLineEdit, QFrame#RangeInputBox QLineEdit {
+    border: none;
+    background: transparent;
+    padding: 0px 2px;
+}
+
+/* Сегментований перемикач фаз */
+QFrame#SegmentedControl {
+    background-color: #FFFFFF;
+    border: 1px solid #86CDC3;
+    border-radius: 7px;
+}
+
+QPushButton#SegmentBtn {
+    background-color: transparent;
+    border: none;
+    padding: 8px 10px;
+    font-size: 14px;
+    font-weight: 500;
+    color: #1E1F24;
+}
+
+QPushButton#SegmentBtn[active="true"] {
+    background-color: #0D9488;
+    color: #FFFFFF;
+    font-weight: 600;
+}
+
+/* Картки на головній */
+QFrame#HomeActionCard {
+    background-color: #FFFFFF;
+    border: 1px solid #CDCED7;
+    border-radius: 12px;
+}
+
+QFrame#HomeActionCard:hover {
+    border-color: #59B8AC;
+    background-color: #FAFEFD;
+}
+
+/* Список маніпуляторів */
+QListWidget#ManipulatorList {
+    background-color: transparent;
+    border: none;
+    font-size: 14px;
+}
+
+QListWidget#ManipulatorList::item {
+    padding: 10px 12px;
+    border-radius: 7px;
+    margin-bottom: 4px;
+    color: #113C38;
+    font-weight: 600;
+}
+
+QListWidget#ManipulatorList::item:hover {
+    background-color: #E0F8F4;
+}
+
+QListWidget#ManipulatorList::item:selected {
+    background-color: #B9EAE2;
+    color: #113C38;
+}
+
+/* Прокрутка */
+QScrollArea {
+    border: none;
+    background-color: transparent;
+}
+
+QScrollBar:vertical {
+    background: transparent;
+    width: 8px;
+    margin: 2px;
+}
+
+QScrollBar::handle:vertical {
+    background: #CDCED7;
+    border-radius: 4px;
+    min-height: 24px;
+}
+
+QScrollBar::handle:vertical:hover {
+    background: #8B8D98;
+}
+
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
+    height: 0px;
+}
+
+/* Чекбокси й радіокнопки */
+QCheckBox {
+    spacing: 8px;
+    font-size: 14px;
+}
+
+QCheckBox::indicator {
+    width: 17px;
+    height: 17px;
+    border-radius: 4px;
+    border: 1.5px solid #CDCED7;
+    background: #FFFFFF;
+}
+
+QCheckBox::indicator:checked {
+    border-color: #0D9488;
+    background-color: #0D9488;
+}
+
+QRadioButton {
+    spacing: 8px;
+    font-size: 15px;
+}
+
+QRadioButton::indicator {
+    width: 16px;
+    height: 16px;
+    border-radius: 9px;
+    border: 1.5px solid #CDCED7;
+    background: #FFFFFF;
+}
+
+QRadioButton::indicator:checked {
+    border: 5px solid #0D9488;
+    background-color: #FFFFFF;
+}
+
+/* Модальні діалоги й тост */
+QFrame#ModalCard {
+    background-color: #FFFFFF;
+    border: 1px solid #D8D9E0;
+    border-radius: 12px;
+}
+
+QFrame#ModalCardDanger {
+    background-color: #FFFFFF;
+    border: 1.5px solid #F0A87A;
+    border-radius: 12px;
+}
+
+QFrame#ToastCard {
+    background-color: #FFFFFF;
+    border: 1px solid #59B8AC;
+    border-radius: 10px;
+}
+
+/* ===== Список маніпуляторів (кастомні пункти) ===== */
+QPushButton#ManipListItem {
+    text-align: left;
+    padding: 10px 14px;
+    border: none;
+    border-radius: 7px;
+    background-color: transparent;
+    font-size: 15px;
+    font-weight: 600;
+    color: #113C38;
+}
+
+QPushButton#ManipListItem:hover {
+    background-color: #E0F8F4;
+}
+
+QPushButton#ManipListItem[selected="true"] {
+    background-color: #B9EAE2;
+    color: #113C38;
+}
+
+QFrame#TableRule {
+    background-color: #E0E1E6;
+}
+
+/* ===== Таблиці результатів та ручного вводу z ===== */
+QTableWidget#ManualZTable {
+    background-color: #FFFFFF;
+    border: 1px solid #CDCED7;
+    border-radius: 7px;
+    gridline-color: #E7E8EC;
+    font-size: 14px;
+}
+
+QTableWidget#ManualZTable QHeaderView {
+    background: transparent;
+    border: none;
+}
+
+QTableWidget#ManualZTable QHeaderView::section {
+    background-color: #F3FBF9;
+    color: #007E73;
+    font-weight: 600;
+    font-size: 13px;
+    border: none;
+    border-bottom: 1px solid #D8D9E0;
+    border-right: 1px solid #E7E8EC;
+    padding: 0px 4px;
+}
+
+QTableWidget#ManualZTable QHeaderView::section:first {
+    border-top-left-radius: 6px;
+}
+
+QTableWidget#ManualZTable QHeaderView::section:last {
+    border-top-right-radius: 6px;
+    border-right: none;
+}
+
+QTableWidget#ManualZTable::item {
+    padding: 0px 6px;
+    outline: none;
+}
+
+QTableWidget#ManualZTable::item:selected {
+    background-color: #F3FBF9;
+    color: #1E1F24;
+}
+
+QTableWidget#ManualZTable QLineEdit,
+QTableWidget#ManualZTable QLineEdit:focus {
+    background-color: #FFFFFF;
+    border: 1.5px solid #0D9488;
+    border-radius: 0px;
+    padding: 0px 6px;
+    margin: 0px;
+    font-size: 14px;
+    color: #1E1F24;
+    selection-background-color: #CCF0EA;
+    selection-color: #1E1F24;
+}
+
+QFrame#PhaseBand {
+    background-color: #E0F8F4;
+    border-radius: 6px;
+}
+
+QSpinBox {
+    padding-right: 4px;
+}
+
+QComboBox::drop-down {
+    border: none;
+    width: 26px;
+}
+
+/* ===== Чистий випадаючий список (CleanComboBox) ===== */
+QComboBox {
+    combobox-popup: 0;
+}
+
+QListView#CleanComboView {
+    background-color: #FFFFFF;
+    border: 1px solid #86CDC3;
+    border-radius: 8px;
+    padding: 4px;
+    outline: 0;
+    font-size: 15px;
+    color: #1E1F24;
+}
+
+QListView#CleanComboView::item {
+    padding: 8px 10px;
+    border-radius: 6px;
+    color: #1E1F24;
+}
+
+QListView#CleanComboView::item:hover {
+    background-color: #E0F8F4;
+    color: #113C38;
+}
+
+QListView#CleanComboView::item:selected {
+    background-color: #B9EAE2;
+    color: #113C38;
+    font-weight: 600;
+}
+
+QScrollArea, QScrollArea > QWidget > QWidget {
+    background-color: #FCFCFD;
+}
+
+QFrame#LegendBox {
+    background-color: #F9F9FB;
+    border: 1px solid #E7E8EC;
+    border-radius: 7px;
+}
+
+QToolTip {
+    background-color: #FFFFFF;
+    color: #1E1F24;
+    border: 1px solid #86CDC3;
+    border-radius: 0px;
+    padding: 4px 8px;
+    font-family: "Inter 18pt";
+    font-size: 12px;
+}
+
+QMenu#ExportMenu {
+    background-color: #FFFFFF;
+    border: 1.5px solid #86CDC3;
+    border-radius: 10px;
+    padding: 6px;
+    font-family: "Inter 18pt";
+    font-size: 14px;
+    color: #1E1F24;
+}
+
+QMenu#ExportMenu::item {
+    padding: 8px 14px;
+    border-radius: 7px;
+    background-color: transparent;
+    color: #1E1F24;
+}
+
+QMenu#ExportMenu::item:selected {
+    background-color: #E6F8F5;
+    color: #00776B;
+}
+
+QMenu#ExportMenu::separator {
+    height: 1px;
+    background-color: #E8E8EC;
+    margin: 4px 8px;
+}

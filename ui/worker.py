@@ -1,0 +1,422 @@
+"""Фоновий потік QThread для запуску оптимізації без зависання інтерфейсу."""
+
+from dataclasses import dataclass, replace
+import threading
+import time
+from typing import Optional, Callable
+
+from PySide6.QtCore import QObject, QThread, Signal
+
+from dynamics import RunDiagnostics, compute_diagnostics
+from models import ExperimentResult, ExperimentSetup, PhaseHarmonics
+from optimization import OptimizerOptions, build_baseline_result, optimize_operation
+from rosenbrock import OptimizationCancelled
+from storage.database import ManipulatorRecord
+
+
+@dataclass
+class OptimizationRunPayload:
+    """Повний пакет даних одного завершеного запуску (для вкладок, графіків і експорту)."""
+
+    manipulator_record: ManipulatorRecord
+    setup: ExperimentSetup
+    n_harmonics: int
+    options: OptimizerOptions
+    method_name: str
+    baseline: ExperimentResult
+    result: ExperimentResult
+    diag_before: RunDiagnostics
+    diag_after: RunDiagnostics
+    start_harmonics_override: Optional[list[PhaseHarmonics]] = None
+    active_only_result: Optional[ExperimentResult] = None
+    diag_active_only: Optional[RunDiagnostics] = None
+    warm_start: bool = False
+
+
+class OptimizationWorker(QThread):
+    """Виконує базовий розрахунок, оптимізацію (і за бажання порівняння без приводів) у фоні."""
+
+    completed = Signal(object)  # OptimizationRunPayload
+    progress = Signal(str)      # рядок поточного статусу для ProgressDialog
+    cancelled = Signal()
+    failed = Signal(str)
+
+    def __init__(
+        self,
+        manipulator_record: ManipulatorRecord,
+        setup: ExperimentSetup,
+        n_harmonics: int,
+        options: OptimizerOptions,
+        method_name: str = "Метод Розенброка",
+        start_harmonics_override: Optional[list[PhaseHarmonics]] = None,
+        compare_without_drives: bool = False,
+        warm_start: bool = False,
+        parent: Optional[QObject] = None,
+    ):
+        super().__init__(parent)
+        self._manipulator_record = manipulator_record
+        self._setup = setup
+        self._n_harmonics = n_harmonics
+        self._options = options
+        self._method_name = method_name
+        self._start_harmonics_override = start_harmonics_override
+        self._compare_without_drives = compare_without_drives and setup.has_drives()
+        self._warm_start = bool(warm_start) and n_harmonics > 1 and start_harmonics_override is None
+        self._stop_event = threading.Event()
+        self._yield_counter = 0
+        self._last_yield_ts = time.monotonic()
+        self._options.should_stop = self._check_stop
+
+    def request_stop(self) -> None:
+        self._stop_event.set()
+    
+    def _check_stop(self) -> bool:
+        if self._stop_event.is_set():
+            return True
+        self._yield_counter += 1
+        if self._yield_counter >= 32:
+            self._yield_counter = 0
+            now = time.monotonic()
+            if now - self._last_yield_ts >= 0.035:
+                self._last_yield_ts = now
+                time.sleep(0.0015)
+        return self._stop_event.is_set()
+
+    def run(self) -> None:
+        def make_progress_cb(stage_prefix: str):
+            best_e: list[Optional[float]] = [None]
+
+            def _cb(idx: int, total: int, energy: Optional[float]) -> None:
+                if total <= 1 or (energy is not None and idx >= total):
+                    return
+                if energy is not None:
+                    if best_e[0] is None or energy < best_e[0]:
+                        best_e[0] = energy
+                parts: list[str] = []
+                if stage_prefix:
+                    parts.append(stage_prefix)
+                parts.append(f"старт {idx}/{total}")
+                if best_e[0] is not None:
+                    parts.append(f"мін. енергія: {best_e[0]:.2f} Дж")
+                self.progress.emit(" · ".join(parts))
+
+            return _cb
+
+        try:
+            if self._stop_event.is_set():
+                self.cancelled.emit()
+                return
+            phases = self._setup.get_phases()
+            baseline = build_baseline_result(self._setup)
+            if self._stop_event.is_set():
+                self.cancelled.emit()
+                return
+
+            def run_stage(target_setup: ExperimentSetup, stage_prefix: str) -> Optional[ExperimentResult]:
+                if not self._warm_start:
+                    if stage_prefix:
+                        self.progress.emit(stage_prefix)
+                    self._options.on_progress = make_progress_cb(stage_prefix)
+                    res = optimize_operation(
+                        target_setup,
+                        n_harmonics=self._n_harmonics,
+                        options=self._options,
+                        start_harmonics_override=self._start_harmonics_override,
+                    )
+                    if self._stop_event.is_set():
+                        return None
+                    return res
+
+                t_stage = time.perf_counter()
+                prev_res: Optional[ExperimentResult] = None
+                total_iters = 0
+                total_evals = 0
+                for k in range(1, self._n_harmonics + 1):
+                    if self._stop_event.is_set():
+                        return None
+                    step_tag = f"Warm Start: n = {k} ({k}/{self._n_harmonics})"
+                    full_prefix = f"{stage_prefix} · {step_tag}" if stage_prefix else step_tag
+                    self.progress.emit(full_prefix)
+                    self._options.on_progress = make_progress_cb(full_prefix)
+                    step_res = optimize_operation(
+                        target_setup,
+                        n_harmonics=k,
+                        initial_guess=prev_res,
+                        options=self._options,
+                    )
+                    if self._stop_event.is_set():
+                        return None
+                    total_iters += step_res.iterations
+                    total_evals += step_res.func_evals
+                    prev_res = step_res
+
+                assert prev_res is not None
+                return ExperimentResult(
+                    initial_energy=prev_res.initial_energy,
+                    optimal_energy=prev_res.optimal_energy,
+                    phase_energies=prev_res.phase_energies,
+                    harmonics=prev_res.harmonics,
+                    drive_1=prev_res.drive_1,
+                    drive_2=prev_res.drive_2,
+                    iterations=total_iters,
+                    func_evals=total_evals,
+                    elapsed_time=time.perf_counter() - t_stage,
+                    starts=prev_res.starts,
+                    best_start=prev_res.best_start,
+                    converged=prev_res.converged,
+                    start_energies=prev_res.start_energies,
+                )
+
+            active_only_result: Optional[ExperimentResult] = None
+            diag_active_only: Optional[RunDiagnostics] = None
+            if self._compare_without_drives:
+                setup_no_drives = self._setup.without_drives()
+                active_only_result = run_stage(setup_no_drives, "Етап 1/2 (без приводів)")
+                if active_only_result is None or self._stop_event.is_set():
+                    self.cancelled.emit()
+                    return
+                diag_active_only = compute_diagnostics(
+                    setup_no_drives.manipulator,
+                    phases,
+                    active_only_result,
+                    g=setup_no_drives.get_g(),
+                    num_points=setup_no_drives.num_points,
+                )
+
+            main_prefix = "Етап 2/2 (з приводами)" if self._compare_without_drives else ""
+            result = run_stage(self._setup, main_prefix)
+            if result is None or self._stop_event.is_set():
+                self.cancelled.emit()
+                return
+
+            diag_before = compute_diagnostics(
+                self._setup.manipulator,
+                phases,
+                baseline,
+                g=self._setup.get_g(),
+                num_points=self._setup.num_points,
+            )
+            diag_after = compute_diagnostics(
+                self._setup.manipulator,
+                phases,
+                result,
+                g=self._setup.get_g(),
+                num_points=self._setup.num_points,
+            )
+
+            payload = OptimizationRunPayload(
+                manipulator_record=self._manipulator_record,
+                setup=self._setup,
+                n_harmonics=self._n_harmonics,
+                options=self._options,
+                method_name=self._method_name,
+                baseline=baseline,
+                result=result,
+                diag_before=diag_before,
+                diag_after=diag_after,
+                start_harmonics_override=self._start_harmonics_override,
+                active_only_result=active_only_result,
+                diag_active_only=diag_active_only,
+                warm_start=self._warm_start,
+            )
+            self.completed.emit(payload)
+        except OptimizationCancelled:
+            self.cancelled.emit()
+        except Exception as exc:
+            self.failed.emit(str(exc))
+        finally:
+            self._options.on_progress = None
+
+
+@dataclass
+class SeriesNRunPayload:
+    """Повний пакет даних серійної оптимізації для кількох значень n."""
+
+    manipulator_record: ManipulatorRecord
+    setup: ExperimentSetup
+    n_values: list[int]
+    warm_start: bool
+    options: OptimizerOptions
+    method_name: str
+    baseline: ExperimentResult
+    runs: list[OptimizationRunPayload]
+    total_elapsed_time: float
+
+
+class SeriesNWorker(QThread):
+    """Послідовно виконує оптимізацію для серії значень n (із опціональним Warm Start)."""
+
+    completed = Signal(object)  # SeriesNRunPayload
+    progress = Signal(str)
+    cancelled = Signal()
+    failed = Signal(str)
+
+    def __init__(
+        self,
+        manipulator_record: ManipulatorRecord,
+        setup: ExperimentSetup,
+        n_values: list[int],
+        warm_start: bool,
+        options: OptimizerOptions,
+        method_name: str = "Метод Розенброка",
+        compare_without_drives: bool = False,
+        parent: Optional[QObject] = None,
+    ):
+        super().__init__(parent)
+        self._manipulator_record = manipulator_record
+        self._setup = setup
+        self._n_values = list(n_values)
+        self._warm_start = bool(warm_start)
+        self._options = options
+        self._method_name = method_name
+        self._compare_without_drives = compare_without_drives and setup.has_drives()
+        self._stop_event = threading.Event()
+        self._yield_counter = 0
+        self._last_yield_ts = time.monotonic()
+        self._options.should_stop = self._check_stop
+
+    def request_stop(self) -> None:
+        self._stop_event.set()
+
+    def _check_stop(self) -> bool:
+        if self._stop_event.is_set():
+            return True
+        self._yield_counter += 1
+        if self._yield_counter >= 32:
+            self._yield_counter = 0
+            now = time.monotonic()
+            if now - self._last_yield_ts >= 0.035:
+                self._last_yield_ts = now
+                time.sleep(0.0015)
+        return self._stop_event.is_set()
+
+    def run(self) -> None:
+        t0 = time.perf_counter()
+
+        def make_progress_cb(stage_prefix: str):
+            best_e: list[Optional[float]] = [None]
+
+            def _cb(idx: int, total: int, energy: Optional[float]) -> None:
+                if total <= 1 or (energy is not None and idx >= total):
+                    return
+                if energy is not None:
+                    if best_e[0] is None or energy < best_e[0]:
+                        best_e[0] = energy
+                parts = [stage_prefix, f"старт {idx}/{total}"]
+                if best_e[0] is not None:
+                    parts.append(f"мін. енергія: {best_e[0]:.2f} Дж")
+                self.progress.emit(" · ".join(parts))
+
+            return _cb
+
+        try:
+            if self._stop_event.is_set():
+                self.cancelled.emit()
+                return
+
+            phases = self._setup.get_phases()
+            baseline = build_baseline_result(self._setup)
+            diag_before = compute_diagnostics(
+                self._setup.manipulator,
+                phases,
+                baseline,
+                g=self._setup.get_g(),
+                num_points=self._setup.num_points,
+            )
+
+            runs: list[OptimizationRunPayload] = []
+            prev_result: Optional[ExperimentResult] = None
+            prev_active_only: Optional[ExperimentResult] = None
+            total_n = len(self._n_values)
+
+            for step_idx, n_val in enumerate(self._n_values, start=1):
+                if self._stop_event.is_set():
+                    self.cancelled.emit()
+                    return
+
+                n_tag = f"n = {n_val} ({step_idx}/{total_n})"
+                active_only_result: Optional[ExperimentResult] = None
+                diag_active_only: Optional[RunDiagnostics] = None
+
+                if self._compare_without_drives:
+                    prefix = f"{n_tag} · без приводів"
+                    self.progress.emit(prefix)
+                    self._options.on_progress = make_progress_cb(prefix)
+                    setup_no_drives = self._setup.without_drives()
+                    active_only_result = optimize_operation(
+                        setup_no_drives,
+                        n_harmonics=n_val,
+                        initial_guess=prev_active_only if self._warm_start else None,
+                        options=self._options,
+                    )
+                    if self._stop_event.is_set():
+                        self.cancelled.emit()
+                        return
+                    diag_active_only = compute_diagnostics(
+                        setup_no_drives.manipulator,
+                        phases,
+                        active_only_result,
+                        g=setup_no_drives.get_g(),
+                        num_points=setup_no_drives.num_points,
+                    )
+
+                prefix_main = f"{n_tag} · з приводами" if self._compare_without_drives else n_tag
+                self.progress.emit(prefix_main)
+                self._options.on_progress = make_progress_cb(prefix_main)
+
+                result = optimize_operation(
+                    self._setup,
+                    n_harmonics=n_val,
+                    initial_guess=prev_result if self._warm_start else None,
+                    options=self._options,
+                )
+                if self._stop_event.is_set():
+                    self.cancelled.emit()
+                    return
+
+                diag_after = compute_diagnostics(
+                    self._setup.manipulator,
+                    phases,
+                    result,
+                    g=self._setup.get_g(),
+                    num_points=self._setup.num_points,
+                )
+
+                runs.append(
+                    OptimizationRunPayload(
+                        manipulator_record=self._manipulator_record,
+                        setup=self._setup,
+                        n_harmonics=n_val,
+                        options=self._options,
+                        method_name=self._method_name,
+                        baseline=baseline,
+                        result=result,
+                        diag_before=diag_before,
+                        diag_after=diag_after,
+                        active_only_result=active_only_result,
+                        diag_active_only=diag_active_only,
+                        warm_start=self._warm_start and step_idx > 1,
+                    )
+                )
+                prev_result = result
+                prev_active_only = active_only_result
+
+            series_payload = SeriesNRunPayload(
+                manipulator_record=self._manipulator_record,
+                setup=self._setup,
+                n_values=self._n_values,
+                warm_start=self._warm_start,
+                options=self._options,
+                method_name=self._method_name,
+                baseline=baseline,
+                runs=runs,
+                total_elapsed_time=time.perf_counter() - t0,
+            )
+            self.completed.emit(series_payload)
+        except OptimizationCancelled:
+            self.cancelled.emit()
+        except Exception as exc:
+            self.failed.emit(str(exc))
+        finally:
+            self._options.on_progress = None
+            

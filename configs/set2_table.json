@@ -1,0 +1,6 @@
+{
+  "scenario": "table",
+  "angle_set": "Set_2",
+  "mode": "cycle",
+  "n_values": [1, 2, 3, 4, 5]
+}

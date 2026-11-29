@@ -1,0 +1,24 @@
+{
+  "scenario": "single",
+  "manipulator": {
+    "base": "standard_steel",
+    "name": "Модифікований",
+    "link_1_length": 0.85
+  },
+  "angle_set": {
+    "label": "Custom_Set",
+    "alpha_1_start_deg": -45,
+    "alpha_1_end_deg": 45,
+    "alpha_2_start_deg": 0,
+    "alpha_2_end_deg": 100
+  },
+  "mode": "phase1",
+  "T_1": 4.0,
+  "payload_mass": 4.0,
+  "n_harmonics": 5,
+  "use_drive_1": false,
+  "use_drive_2": false,
+  "time_step": 0.5,
+  "save_results": true,
+  "show_plots": false
+}

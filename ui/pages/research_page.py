@@ -1,14 +1,16 @@
-"""Сторінка "Дослідження": серійні експерименти, порівняння та аналіз стійкості."""
+"""Сторінка "Дослідження": серія за n та порівняння методів оптимізації."""
 
 import math
 import re
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, Union
 
-from PySide6.QtCore import QPoint, Qt, QThread, QTimer, Signal
+from PySide6.QtCore import QPoint, QRectF, QSize, Qt, QThread, QTimer, Signal
+from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QPainterPath
 from PySide6.QtWidgets import (
     QFileDialog,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -18,6 +20,8 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QStackedWidget,
+    QStyle,
+    QStyledItemDelegate,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -35,6 +39,8 @@ from models import (
 from optimization import OptimizerOptions
 from storage.database import ManipulatorDatabase, ManipulatorRecord, PresetRecord
 from storage.io_exchange import (
+    export_methods_compare_csv,
+    export_methods_compare_txt,
     export_series_n_csv,
     export_series_n_txt,
     load_import_config,
@@ -42,18 +48,54 @@ from storage.io_exchange import (
 from ui.angle_units import (
     ANGLE_DEG,
     angle_symbol,
+    convert_angle,
+    display_to_rad,
     format_angle_value,
     normalize_angle_unit,
+    rad_to_display,
+    round_angle_for_input,
     velocity_symbol,
 )
 from ui.icons import icon_size, load_icon
-from ui.plotting_gui import build_series_n_figure
-from ui.tokens import GREY, TEAL
-from ui.widgets.controls import CleanComboBox, StyledCheckBox
+from ui.plotting_gui import (
+    build_methods_compare_figure,
+    build_methods_cost_figure,
+    build_series_n_cost_figure,
+    build_series_n_figure,
+    find_series_n_best_index,
+    find_series_n_plateau_index,
+    series_n_effective_costs,
+)
+from ui.tokens import TEAL
+from ui.widgets.controls import (
+    CleanComboBox,
+    CollapsibleSection,
+    DotAlphaLabel,
+    SegmentedControl,
+    StyledCheckBox,
+)
 from ui.widgets.dialogs import ProgressDialog, WarningRetryDialog
-from ui.widgets.inputs import IntInput, UnitNumberInput, format_clean_float
+from ui.widgets.inputs import IntInput, RangeInput, UnitNumberInput, format_clean_float
 from ui.widgets.plot_card import PlotCard
-from ui.worker import OptimizationRunPayload, SeriesNRunPayload, SeriesNWorker
+from ui.worker import (
+    MethodsComparePayload,
+    MethodsCompareWorker,
+    OptimizationRunPayload,
+    SeriesNRunPayload,
+    SeriesNWorker,
+)
+
+_ALL_METHODS: list[tuple[str, str]] = [
+    ("rosenbrock", "Метод Розенброка"),
+    ("hooke_jeeves", "Метод Хука-Дживса"),
+    ("powell", "Метод Пауелла"),
+]
+
+_TABLE_METHOD_NAMES: dict[str, str] = {
+    "rosenbrock": "Розенброка",
+    "hooke_jeeves": "Хука-Дживса",
+    "powell": "Пауелла",
+}
 
 
 def _fmt_tol(value: Optional[float]) -> str:
@@ -136,8 +178,121 @@ def parse_n_series(text: str) -> tuple[list[int], Optional[str]]:
     return result, None
 
 
+class _SummaryTableDelegate(QStyledItemDelegate):
+    """Акуратне малювання рядків таблиці з круглими нижніми кутами для останнього рядка."""
+
+    def __init__(self, pad_x: int = 8, radius: float = 7.0, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self._pad_x = pad_x
+        self._radius = radius
+
+    @staticmethod
+    def _make_sub_font(base_font: QFont) -> QFont:
+        sub_font = QFont(base_font)
+        sub_font.setBold(False)
+        px = base_font.pixelSize()
+        if px > 0:
+            sub_font.setPixelSize(max(10, px - 2))
+        else:
+            pt = base_font.pointSizeF()
+            sub_font.setPointSizeF(max(8.5, (pt if pt > 0 else 10.5) - 1.5))
+        return sub_font
+
+    def sizeHint(self, option, index) -> QSize:
+        sh = super().sizeHint(option, index)
+        width = sh.width()
+        sub_text = index.data(Qt.ItemDataRole.UserRole)
+        if sub_text:
+            sub_w = QFontMetrics(self._make_sub_font(option.font)).horizontalAdvance(str(sub_text))
+            width = max(width, sub_w)
+        return QSize(width + self._pad_x * 2 + 4, sh.height())
+
+    def paint(self, painter: QPainter, option, index) -> None:
+        painter.save()
+        rect = QRectF(option.rect)
+        model = index.model()
+        last_row = (model.rowCount() - 1) if model is not None else -1
+        last_col = (model.columnCount() - 1) if model is not None else -1
+        is_last_row = index.row() == last_row
+        is_first_col = index.column() == 0
+        is_last_col = index.column() == last_col
+        is_selected = bool(option.state & QStyle.StateFlag.State_Selected)
+
+        if is_selected:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            if is_last_row and (is_first_col or is_last_col):
+                r = min(self._radius, rect.width() / 2.0, rect.height() / 2.0)
+                path = QPainterPath()
+                path.moveTo(rect.left(), rect.top())
+                path.lineTo(rect.right(), rect.top())
+                if is_last_col:
+                    path.lineTo(rect.right(), rect.bottom() - r)
+                    path.arcTo(rect.right() - 2.0 * r, rect.bottom() - 2.0 * r, 2.0 * r, 2.0 * r, 0.0, -90.0)
+                else:
+                    path.lineTo(rect.right(), rect.bottom())
+                if is_first_col:
+                    path.lineTo(rect.left() + r, rect.bottom())
+                    path.arcTo(rect.left(), rect.bottom() - 2.0 * r, 2.0 * r, 2.0 * r, -90.0, -90.0)
+                else:
+                    path.lineTo(rect.left(), rect.bottom())
+                path.closeSubpath()
+                painter.fillPath(path, QColor(TEAL["interactive1"]))
+            else:
+                painter.fillRect(rect, QColor(TEAL["interactive1"]))
+
+        if not is_last_row:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+            painter.setPen(QColor("#F0F1F4"))
+            painter.drawLine(option.rect.bottomLeft(), option.rect.bottomRight())
+
+        text = str(index.data(Qt.ItemDataRole.DisplayRole) or "")
+        align_raw = index.data(Qt.ItemDataRole.TextAlignmentRole)
+        align_int = (
+            int(align_raw)
+            if align_raw is not None
+            else int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        )
+
+        font = QFont(option.font)
+        if is_selected:
+            font.setBold(True)
+            text_color = QColor(TEAL["links"])
+        else:
+            fg = index.data(Qt.ItemDataRole.ForegroundRole)
+            if isinstance(fg, QBrush):
+                text_color = fg.color()
+            elif isinstance(fg, QColor):
+                text_color = fg
+            else:
+                text_color = QColor("#1E1F24")
+
+        inner = option.rect.adjusted(self._pad_x, 0, -self._pad_x, 0)
+        sub_text = index.data(Qt.ItemDataRole.UserRole)
+        if sub_text:
+            h = inner.height()
+            top_h = int(h * 0.54)
+            top_rect = inner.adjusted(0, 3, 0, -(h - top_h))
+            bot_rect = inner.adjusted(0, top_h, 0, -3)
+
+            painter.setFont(font)
+            painter.setPen(text_color)
+            painter.drawText(top_rect, align_int, text)
+
+            sub_color = QColor(TEAL["links"]) if is_selected else QColor("#787B86")
+            if is_selected:
+                sub_color.setAlpha(190)
+            painter.setFont(self._make_sub_font(option.font))
+            painter.setPen(sub_color)
+            painter.drawText(bot_rect, align_int, str(sub_text))
+        else:
+            painter.setFont(font)
+            painter.setPen(text_color)
+            painter.drawText(inner, align_int, text)
+        painter.restore()
+        
+
 class ResearchPage(QWidget):
-    """Екран "Дослідження": серія за n (та подальші режими порівнянь і аналізу)."""
+    """Екран "Дослідження": серія за n та порівняння методів оптимізації."""
 
     toastRequested = Signal(str, str)
     openInCalculationRequested = Signal(object)  # OptimizationRunPayload
@@ -160,11 +315,23 @@ class ResearchPage(QWidget):
         self._base_source_label: str = ""
         self._angle_unit: str = ANGLE_DEG
 
+        self._active_mode: str = "series_n"
+        self._active_right_tab: str = "results"
+
         self._last_series: Optional[SeriesNRunPayload] = None
-        self._selected_row: int = -1
-        self._series_plot_card: Optional[PlotCard] = None
+        self._selected_series_row: int = -1
+        self._series_stale: bool = False
+
+        self._last_compare: Optional[MethodsComparePayload] = None
+        self._selected_compare_row: int = -1
+        self._compare_stale: bool = False
+
+        self._active_plot_cards: list[PlotCard] = []
         self._open_calc_btn: Optional[QPushButton] = None
-        self._worker: Optional[SeriesNWorker] = None
+        self._selected_hint_lbl: Optional[QLabel] = None
+
+        self._suppress_stale: bool = False
+        self._worker: Optional[Union[SeriesNWorker, MethodsCompareWorker]] = None
         self._progress_dialog: Optional[ProgressDialog] = None
 
         root = QHBoxLayout(self)
@@ -175,10 +342,14 @@ class ResearchPage(QWidget):
         root.addWidget(self._build_right_panel(), 1)
 
         self.refresh_data()
+        self._apply_research_mode("series_n")
         self._update_n_series_preview()
+        self._update_compare_n_preview()
+        self._sync_multistart_fields()
+        self._connect_stale_signals()
 
     # ------------------------------------------------------------------
-    # Ліва панель: вибір базової задачі та параметрів серії
+    # Ліва панель: базова задача → тип експерименту → параметри → додаткові
     # ------------------------------------------------------------------
     def _build_left_panel(self) -> QFrame:
         card = QFrame(self)
@@ -198,10 +369,16 @@ class ResearchPage(QWidget):
 
         self._method_combo = CleanComboBox(self.assets_dir, header)
         self._method_combo.setFixedHeight(38)
-        self._method_combo.addItem("Метод Розенброка", "rosenbrock")
-        self._method_combo.addItem("Метод Хука-Дживса", "hooke_jeeves")
-        self._method_combo.addItem("Метод Пауелла", "powell")
+        for m_key, m_label in _ALL_METHODS:
+            self._method_combo.addItem(m_label, m_key)
         h_lay.addWidget(self._method_combo, 1)
+
+        self._compare_hdr_lbl = QLabel("Порівняння обраних методів", header)
+        self._compare_hdr_lbl.setStyleSheet(
+            f"font-size: 14px; font-weight: 600; color: {TEAL['links']}; background: transparent;"
+        )
+        self._compare_hdr_lbl.hide()
+        h_lay.addWidget(self._compare_hdr_lbl, 1)
 
         self._run_btn = QPushButton("Запустити", header)
         self._run_btn.setObjectName("PrimaryButton")
@@ -226,8 +403,8 @@ class ResearchPage(QWidget):
         body_lay.addWidget(title)
 
         sub = QLabel(
-            "Пакетний режим для аналізу збіжності за кількістю гармонік n. "
-            "Задайте базову задачу зі сценарію, JSON або вкладки \"Розрахунок\".",
+            'Автоматичні серії розрахунків для аналізу збіжності за кількістю гармонік n та '
+            'порівняння методів оптимізації. Оберіть базову задачу зі сценарію, JSON або вкладки "Розрахунок".',
             body,
         )
         sub.setObjectName("SubText")
@@ -240,11 +417,38 @@ class ResearchPage(QWidget):
         self._error_banner.hide()
         body_lay.addWidget(self._error_banner)
 
+        # 1. Базова задача
         body_lay.addLayout(self._build_base_task_section(body))
         body_lay.addWidget(_h_rule(body))
-        body_lay.addLayout(self._build_series_n_section(body))
+
+        # 2. Тип експерименту + його налаштування
+        exp_lbl = QLabel("Тип експерименту", body)
+        exp_lbl.setObjectName("SectionTitle")
+        body_lay.addWidget(exp_lbl)
+
+        self._mode_seg = SegmentedControl(
+            [
+                ("series_n", "Серія за n"),
+                ("compare_methods", "Порівняння методів"),
+            ],
+            parent=body,
+        )
+        self._mode_seg.set_current("series_n", emit=False)
+        self._mode_seg.changed.connect(self._on_research_mode_changed)
+        body_lay.addWidget(self._mode_seg)
+
+        self._series_n_wrap = self._build_series_n_section(body)
+        body_lay.addWidget(self._series_n_wrap)
+
+        self._compare_methods_wrap = self._build_compare_methods_section(body)
+        self._compare_methods_wrap.hide()
+        body_lay.addWidget(self._compare_methods_wrap)
+
         body_lay.addWidget(_h_rule(body))
-        body_lay.addLayout(self._build_solver_override_section(body))
+
+        # 3. Додаткові налаштування (як у "Розрахунку")
+        self._advanced_section = self._build_advanced_section(body)
+        body_lay.addWidget(self._advanced_section)
         body_lay.addStretch(1)
 
         scroll.setWidget(body)
@@ -264,12 +468,12 @@ class ResearchPage(QWidget):
         hdr_row.addWidget(lbl)
         hdr_row.addStretch(1)
 
-        self._pull_calc_btn = QPushButton("З \"Розрахунку\"", parent)
+        self._pull_calc_btn = QPushButton('З "Розрахунку"', parent)
         self._pull_calc_btn.setObjectName("OutlineTealButton")
         self._pull_calc_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._pull_calc_btn.setFixedHeight(28)
         self._pull_calc_btn.setStyleSheet("font-size: 12px; padding: 0 10px;")
-        self._pull_calc_btn.setToolTip("Скопіювати поточні параметри форми з вкладки \"Розрахунок\"")
+        self._pull_calc_btn.setToolTip('Скопіювати поточні параметри форми з вкладки "Розрахунок"')
         self._pull_calc_btn.clicked.connect(self.pull_from_calculation)
         hdr_row.addWidget(self._pull_calc_btn)
 
@@ -291,46 +495,112 @@ class ResearchPage(QWidget):
         sec.addWidget(self._preset_combo)
 
         summary_card = QFrame(parent)
+        summary_card.setObjectName("BaseSummaryCard")
         summary_card.setStyleSheet(
-            "QFrame { background-color: #F8FAFA; border: 1px solid #E0E1E6; border-radius: 10px; }"
+            "QFrame#BaseSummaryCard { background-color: #F8FAFA; border: 1px solid #E0E1E6; border-radius: 10px; }"
         )
         sc_lay = QVBoxLayout(summary_card)
         sc_lay.setContentsMargins(14, 12, 14, 12)
-        sc_lay.setSpacing(6)
+        sc_lay.setSpacing(10)
 
-        self._base_source_lbl = QLabel("Базову задачу не обрано", summary_card)
-        self._base_source_lbl.setStyleSheet(
-            f"font-size: 13px; font-weight: 600; color: {TEAL['links']}; border: none; background: transparent;"
-        )
-        self._base_source_lbl.setWordWrap(True)
-        sc_lay.addWidget(self._base_source_lbl)
-
-        self._base_summary_lbl = QLabel(
-            "Оберіть збережений сценарій зі списку вище, імпортуйте JSON або натисніть \"З \"Розрахунку\"\".",
+        # Порожній стан картки
+        self._base_empty_lbl = QLabel(
+            'Базову задачу не обрано. Оберіть сценарій вище, імпортуйте JSON або натисніть З "Розрахунку".',
             summary_card,
         )
-        self._base_summary_lbl.setStyleSheet(
-            "font-size: 13px; color: #4A4C55; border: none; background: transparent;"
+        self._base_empty_lbl.setStyleSheet(
+            "font-size: 13px; color: #62636C; border: none; background: transparent;"
         )
-        self._base_summary_lbl.setWordWrap(True)
-        sc_lay.addWidget(self._base_summary_lbl)
+        self._base_empty_lbl.setWordWrap(True)
+        sc_lay.addWidget(self._base_empty_lbl)
+
+        # Заповнений структурований стан картки
+        self._base_filled_wrap = QWidget(summary_card)
+        self._base_filled_wrap.setStyleSheet("background: transparent; border: none;")
+        bf_lay = QVBoxLayout(self._base_filled_wrap)
+        bf_lay.setContentsMargins(0, 0, 0, 0)
+        bf_lay.setSpacing(10)
+
+        top_row = QHBoxLayout()
+        top_row.setContentsMargins(0, 0, 0, 0)
+        top_row.setSpacing(8)
+
+        self._sum_manip_lbl = QLabel("", self._base_filled_wrap)
+        self._sum_manip_lbl.setStyleSheet(
+            "font-size: 14px; font-weight: 600; color: #1E1F24; background: transparent; border: none;"
+        )
+        self._sum_manip_lbl.setWordWrap(True)
+        top_row.addWidget(self._sum_manip_lbl, 1)
+
+        self._sum_source_chip = QLabel("", self._base_filled_wrap)
+        self._sum_source_chip.setStyleSheet(
+            f"font-size: 11.5px; font-weight: 600; color: {TEAL['links']}; "
+            f"background: {TEAL['interactive1']}; border: none; border-radius: 6px; padding: 3px 8px;"
+        )
+        top_row.addWidget(self._sum_source_chip, 0, Qt.AlignmentFlag.AlignTop)
+        bf_lay.addLayout(top_row)
+
+        div = QFrame(self._base_filled_wrap)
+        div.setFixedHeight(1)
+        div.setStyleSheet("background-color: #E5E8EC; border: none;")
+        bf_lay.addWidget(div)
+
+        grid = QGridLayout()
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(14)
+        grid.setVerticalSpacing(9)
+
+        def make_kv(caption: str) -> tuple[QVBoxLayout, QLabel]:
+            box = QVBoxLayout()
+            box.setContentsMargins(0, 0, 0, 0)
+            box.setSpacing(2)
+            k_lbl = QLabel(caption, self._base_filled_wrap)
+            k_lbl.setStyleSheet(
+                "font-size: 11.5px; font-weight: 500; color: #6B6E78; background: transparent; border: none;"
+            )
+            v_lbl = QLabel("—", self._base_filled_wrap)
+            v_lbl.setStyleSheet(
+                "font-size: 13px; font-weight: 600; color: #1E1F24; background: transparent; border: none;"
+            )
+            v_lbl.setWordWrap(True)
+            box.addWidget(k_lbl)
+            box.addWidget(v_lbl)
+            return box, v_lbl
+
+        c_mode, self._sum_mode_val = make_kv("Тип руху")
+        c_plane, self._sum_plane_val = make_kv("Площина руху")
+        c_a1, self._sum_a1_val = make_kv("Кути α₁")
+        c_a2, self._sum_a2_val = make_kv("Кути α₂")
+        c_time, self._sum_time_val = make_kv("Час і вантаж")
+        c_drives, self._sum_drives_val = make_kv("Пасивні приводи")
+
+        grid.addLayout(c_mode, 0, 0)
+        grid.addLayout(c_plane, 0, 1)
+        grid.addLayout(c_a1, 1, 0)
+        grid.addLayout(c_a2, 1, 1)
+        grid.addLayout(c_time, 2, 0)
+        grid.addLayout(c_drives, 2, 1)
+        grid.setColumnStretch(0, 1)
+        grid.setColumnStretch(1, 1)
+        bf_lay.addLayout(grid)
+
+        self._base_filled_wrap.hide()
+        sc_lay.addWidget(self._base_filled_wrap)
 
         sec.addWidget(summary_card)
         return sec
-
-    def _build_series_n_section(self, parent: QWidget) -> QVBoxLayout:
-        sec = QVBoxLayout()
+    
+    def _build_series_n_section(self, parent: QWidget) -> QWidget:
+        wrap = QWidget(parent)
+        sec = QVBoxLayout(wrap)
+        sec.setContentsMargins(0, 0, 0, 0)
         sec.setSpacing(10)
 
-        lbl = QLabel("Серія за кількістю гармонік n", parent)
-        lbl.setObjectName("SectionTitle")
-        sec.addWidget(lbl)
-
-        cap = QLabel("Значення n (через кому або діапазон)", parent)
+        cap = QLabel("Значення n (через кому або діапазон)", wrap)
         cap.setObjectName("FieldLabel")
         sec.addWidget(cap)
 
-        self._n_series_input = QLineEdit(parent)
+        self._n_series_input = QLineEdit(wrap)
         self._n_series_input.setFixedHeight(42)
         self._n_series_input.setPlaceholderText("Напр.: 1, 2, 3, 5 або 1-6")
         self._n_series_input.setText("1-5")
@@ -338,7 +608,7 @@ class ResearchPage(QWidget):
         self._n_series_input.textChanged.connect(self._on_n_series_text_changed)
         sec.addWidget(self._n_series_input)
 
-        self._n_series_preview_lbl = QLabel("", parent)
+        self._n_series_preview_lbl = QLabel("", wrap)
         self._n_series_preview_lbl.setObjectName("SubText")
         self._n_series_preview_lbl.setWordWrap(True)
         sec.addWidget(self._n_series_preview_lbl)
@@ -347,14 +617,14 @@ class ResearchPage(QWidget):
         ws_box.setContentsMargins(0, 4, 0, 0)
         ws_box.setSpacing(3)
 
-        self._warm_start_chk = StyledCheckBox("Warm Start (послідовне уточнення)", parent=parent)
+        self._warm_start_chk = StyledCheckBox("Warm Start (послідовне уточнення)", parent=wrap)
         self._warm_start_chk.setChecked(True)
         ws_box.addWidget(self._warm_start_chk)
 
         ws_hint = QLabel(
             "Якщо увімкнено: кожне наступне n стартує з оптимального розв'язку попереднього n "
             "(нові гармоніки = 0). Інакше кожне n рахується незалежно з нуля (z̃ = 0).",
-            parent,
+            wrap,
         )
         ws_hint.setObjectName("SubText")
         ws_hint.setWordWrap(True)
@@ -364,52 +634,272 @@ class ResearchPage(QWidget):
 
         self._compare_drives_chk = StyledCheckBox(
             "Порівняти з оптимізацією без пасивних приводів",
-            parent=parent,
+            parent=wrap,
         )
         self._compare_drives_chk.setChecked(False)
         self._compare_drives_chk.setEnabled(False)
         sec.addWidget(self._compare_drives_chk)
-        return sec
+        return wrap
 
-    def _build_solver_override_section(self, parent: QWidget) -> QVBoxLayout:
-        sec = QVBoxLayout()
+    def _build_compare_methods_section(self, parent: QWidget) -> QWidget:
+        wrap = QWidget(parent)
+        sec = QVBoxLayout(wrap)
+        sec.setContentsMargins(0, 0, 0, 0)
         sec.setSpacing(10)
 
-        lbl = QLabel("Параметри чисельного розрахунку", parent)
-        lbl.setObjectName("SectionTitle")
-        sec.addWidget(lbl)
+        methods_cap = QLabel("Методи для порівняння (щонайменше 2)", wrap)
+        methods_cap.setObjectName("FieldLabel")
+        sec.addWidget(methods_cap)
 
-        row = QHBoxLayout()
-        row.setSpacing(10)
+        self._method_checks: dict[str, StyledCheckBox] = {}
+        m_col = QVBoxLayout()
+        m_col.setContentsMargins(0, 0, 0, 0)
+        m_col.setSpacing(6)
+        for m_key, m_label in _ALL_METHODS:
+            chk = StyledCheckBox(m_label, parent=wrap)
+            chk.setChecked(True)
+            self._method_checks[m_key] = chk
+            m_col.addWidget(chk)
+        sec.addLayout(m_col)
 
-        self._num_points_input = IntInput(min_val=20, max_val=2000, placeholder="200", parent=parent)
+        n_cap = QLabel("Кількість гармонік n", wrap)
+        n_cap.setObjectName("FieldLabel")
+        sec.addWidget(n_cap)
+
+        n_row = QHBoxLayout()
+        n_row.setSpacing(12)
+        self._compare_n_input = IntInput(
+            min_val=1,
+            max_val=20,
+            placeholder="3",
+            alignment=Qt.AlignmentFlag.AlignLeft,
+            parent=wrap,
+        )
+        self._compare_n_input.setFixedWidth(104)
+        self._compare_n_input.set_int_value(3)
+        self._compare_n_input.valueChanged.connect(self._update_compare_n_preview)
+        n_row.addWidget(self._compare_n_input)
+
+        self._compare_z_size_lbl = QLabel("", wrap)
+        self._compare_z_size_lbl.setStyleSheet("font-size: 14px; color: #62636C;")
+        n_row.addWidget(self._compare_z_size_lbl)
+        n_row.addStretch(1)
+        sec.addLayout(n_row)
+
+        ws_box = QVBoxLayout()
+        ws_box.setContentsMargins(0, 4, 0, 0)
+        ws_box.setSpacing(3)
+
+        self._cmp_warm_start_chk = StyledCheckBox("Послідовно 1 → n (Warm Start)", parent=wrap)
+        self._cmp_warm_start_chk.setChecked(False)
+        ws_box.addWidget(self._cmp_warm_start_chk)
+
+        ws_hint = QLabel(
+            "Кожен метод окремо пройде кроки 1 … n із передачею розв'язку (інакше всі стартують із z̃ = 0).",
+            wrap,
+        )
+        ws_hint.setObjectName("SubText")
+        ws_hint.setWordWrap(True)
+        ws_hint.setContentsMargins(28, 0, 0, 0)
+        ws_box.addWidget(ws_hint)
+        sec.addLayout(ws_box)
+        return wrap
+
+    def _build_advanced_section(self, parent: QWidget) -> CollapsibleSection:
+        section = CollapsibleSection(
+            "Додаткові налаштування",
+            self.assets_dir,
+            expanded=False,
+            parent=parent,
+        )
+        content = section.content
+        lay = section.content_layout
+
+        # Основні параметри чисельного розрахунку
+        row1 = QHBoxLayout()
+        row1.setSpacing(10)
+
+        self._num_points_input = IntInput(min_val=20, max_val=2000, placeholder="200", parent=content)
         self._num_points_input.set_int_value(200)
 
-        self._max_iter_input = IntInput(min_val=10, max_val=5000, placeholder="200", parent=parent)
+        self._max_iter_input = IntInput(min_val=10, max_val=5000, placeholder="200", parent=content)
         self._max_iter_input.set_int_value(200)
 
-        self._tol_input = UnitNumberInput("", "1e-4", parent=parent)
+        self._tol_input = UnitNumberInput("", "1e-4", parent=content)
         self._tol_input.set_text("1e-4")
 
         for cap_text, widget in (
-            ("Точок сітки", self._num_points_input),
-            ("Макс. ітерацій", self._max_iter_input),
+            ("Точок дискретизації", self._num_points_input),
+            ("Максимум ітерацій", self._max_iter_input),
             ("tol — точність", self._tol_input),
         ):
             col = QVBoxLayout()
             col.setSpacing(6)
-            c_lbl = QLabel(cap_text, parent)
+            c_lbl = QLabel(cap_text, content)
             c_lbl.setObjectName("FieldLabel")
             col.addWidget(c_lbl)
             col.addWidget(widget)
-            row.addLayout(col, 1)
+            row1.addLayout(col, 1)
+        lay.addLayout(row1)
 
-        sec.addLayout(row)
-        return sec
+        # Мультистарт
+        ms_title = QLabel("Мультистарт (вихід із локальних мінімумів)", content)
+        ms_title.setObjectName("TealHeader")
+        lay.addWidget(ms_title)
+
+        row_ms = QHBoxLayout()
+        row_ms.setSpacing(10)
+
+        self._restarts_input = IntInput(min_val=0, max_val=50, placeholder="0", parent=content)
+        self._restarts_input.set_int_value(0)
+        self._restarts_input.valueChanged.connect(self._sync_multistart_fields)
+
+        self._seed_input = IntInput(min_val=0, max_val=2147483647, placeholder="авто", parent=content)
+        self._start_scale_input = UnitNumberInput("рад", "0.1", parent=content)
+        self._start_scale_input.set_value(0.1)
+
+        for cap_text, widget in (
+            ("Випадкових стартів", self._restarts_input),
+            ("Seed (ціле ≥ 0)", self._seed_input),
+            ("Розкид старту σ", self._start_scale_input),
+        ):
+            col = QVBoxLayout()
+            col.setSpacing(6)
+            c_lbl = QLabel(cap_text, content)
+            c_lbl.setObjectName("FieldLabel")
+            col.addWidget(c_lbl)
+            col.addWidget(widget)
+            row_ms.addLayout(col, 1)
+        lay.addLayout(row_ms)
+
+        ms_note = QLabel(
+            "Розкид старту σ задає амплітуду випадкового відхилення стартових гармонік "
+            "(для k-ї гармоніки зменшується в k разів). Задайте фіксований Seed, щоб усі методи "
+            "під час порівняння отримували однакові випадкові стартові точки.",
+            content,
+        )
+        ms_note.setObjectName("SubText")
+        ms_note.setWordWrap(True)
+        lay.addWidget(ms_note)
+
+        # Обмеження на рух (необов'язкові)
+        lim_title = QLabel("Обмеження на рух (необов'язкові)", content)
+        lim_title.setObjectName("TealHeader")
+        lay.addWidget(lim_title)
+
+        lim_grid = QGridLayout()
+        lim_grid.setHorizontalSpacing(10)
+        lim_grid.setVerticalSpacing(10)
+
+        a_sym = angle_symbol(self._angle_unit)
+        v_sym = velocity_symbol(self._angle_unit)
+        self._lim_a1 = RangeInput(a_sym, "мін", "макс", parent=content)
+        self._lim_a2 = RangeInput(a_sym, "мін", "макс", parent=content)
+        self._lim_da1 = UnitNumberInput(v_sym, "без обмежень", parent=content)
+        self._lim_da2 = UnitNumberInput(v_sym, "без обмежень", parent=content)
+        self._lim_u1 = UnitNumberInput("Н·м", "без обмежень", parent=content)
+        self._lim_u2 = UnitNumberInput("Н·м", "без обмежень", parent=content)
+
+        lim_items: list[tuple[int, int, str, QWidget]] = [
+            (0, 0, "Діапазон α₁", self._lim_a1),
+            (0, 1, "Діапазон α₂", self._lim_a2),
+            (1, 0, "Макс. швидкість |α̇₁|", self._lim_da1),
+            (1, 1, "Макс. швидкість |α̇₂|", self._lim_da2),
+            (2, 0, "Макс. момент |u₁|", self._lim_u1),
+            (2, 1, "Макс. момент |u₂|", self._lim_u2),
+        ]
+        for r_i, c_i, caption, widget in lim_items:
+            cell = QVBoxLayout()
+            cell.setSpacing(5)
+            c_lbl = DotAlphaLabel(caption, content) if "\u0307" in caption else QLabel(caption, content)
+            c_lbl.setObjectName("FieldLabel")
+            cell.addWidget(c_lbl)
+            cell.addWidget(widget)
+            lim_grid.addLayout(cell, r_i, c_i)
+            lim_grid.setColumnStretch(c_i, 1)
+        lay.addLayout(lim_grid)
+
+        return section
 
     # ------------------------------------------------------------------
-    # Права панель: зведена таблиця серії та графік E*(n)
+    # Права панель: вкладки результатів + банер застарілості
     # ------------------------------------------------------------------
+    def _build_stale_banner(self, parent: QWidget) -> QFrame:
+        banner = QFrame(parent)
+        banner.setStyleSheet(
+            "QFrame {"
+            "  background-color: #FFF1E6;"
+            "  border: 1.5px solid #F0A87A;"
+            "  border-radius: 10px;"
+            "}"
+        )
+        lay = QHBoxLayout(banner)
+        lay.setContentsMargins(16, 10, 14, 10)
+        lay.setSpacing(14)
+
+        lbl = QLabel(
+            "<b>Вхідні дані змінено.</b> Результати відповідають попередньому запуску.",
+            banner,
+        )
+        lbl.setWordWrap(True)
+        lbl.setStyleSheet("font-size: 14px; color: #1E1F24; background: transparent; border: none;")
+        lay.addWidget(lbl, 1)
+
+        btn = QPushButton("Запустити", banner)
+        btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn.setFixedHeight(36)
+        btn.setStyleSheet(
+            f"QPushButton {{"
+            f"  background-color: #FFFFFF;"
+            f"  color: {TEAL['text']};"
+            f"  border: 1.5px solid {TEAL['borders3']};"
+            f"  border-radius: 8px;"
+            f"  padding: 0 16px;"
+            f"  font-size: 14px;"
+            f"  font-weight: 600;"
+            f"}}"
+            f"QPushButton:hover {{ background-color: {TEAL['interactive1']}; }}"
+        )
+        btn.clicked.connect(self._on_run_clicked)
+        lay.addWidget(btn)
+        return banner
+
+    def _connect_stale_signals(self) -> None:
+        # Параметри лише для "Серії за n"
+        self._method_combo.currentIndexChanged.connect(lambda _idx: self._mark_stale("series_n"))
+        for w in self._series_n_wrap.findChildren(QLineEdit):
+            w.textChanged.connect(lambda _txt: self._mark_stale("series_n"))
+        for w in self._series_n_wrap.findChildren(StyledCheckBox):
+            w.toggled.connect(lambda _chk: self._mark_stale("series_n"))
+
+        # Параметри лише для "Порівняння методів"
+        for w in self._compare_methods_wrap.findChildren(QLineEdit):
+            w.textChanged.connect(lambda _txt: self._mark_stale("compare_methods"))
+        for w in self._compare_methods_wrap.findChildren(StyledCheckBox):
+            w.toggled.connect(lambda _chk: self._mark_stale("compare_methods"))
+
+        # Спільні додаткові налаштування
+        for w in self._advanced_section.findChildren(QLineEdit):
+            w.textChanged.connect(lambda _txt: self._mark_stale("both"))
+
+    def _mark_stale(self, scope: str) -> None:
+        if self._suppress_stale:
+            return
+        if scope in ("series_n", "both") and self._last_series is not None:
+            self._series_stale = True
+        if scope in ("compare_methods", "both") and self._last_compare is not None:
+            self._compare_stale = True
+        self._sync_stale_banner()
+
+    def _apply_research_mode(self, mode: str) -> None:
+        self._active_mode = mode
+        is_series = mode == "series_n"
+        self._method_combo.setVisible(is_series)
+        self._compare_hdr_lbl.setVisible(not is_series)
+        self._series_n_wrap.setVisible(is_series)
+        self._compare_methods_wrap.setVisible(not is_series)
+        self._clear_validation()
+
     def _build_right_panel(self) -> QFrame:
         card = QFrame(self)
         card.setObjectName("RightPanelCard")
@@ -424,14 +914,21 @@ class ResearchPage(QWidget):
         header.setFixedHeight(58)
         h_lay = QHBoxLayout(header)
         h_lay.setContentsMargins(16, 10, 16, 10)
-        h_lay.setSpacing(8)
+        h_lay.setSpacing(6)
 
-        tab_lbl = QPushButton("Серія за n", header)
-        tab_lbl.setObjectName("ResultTab")
-        tab_lbl.setProperty("active", True)
-        tab_lbl.setFixedHeight(36)
-        tab_lbl.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        h_lay.addWidget(tab_lbl)
+        self._right_tab_btns: dict[str, QPushButton] = {}
+        for key, label in (
+            ("results", "Результати"),
+            ("plots", "Графіки"),
+        ):
+            btn = QPushButton(label, header)
+            btn.setObjectName("ResultTab")
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setFixedHeight(36)
+            btn.clicked.connect(lambda _checked=False, k=key: self._set_right_tab(k))
+            self._right_tab_btns[key] = btn
+            h_lay.addWidget(btn)
+
         h_lay.addStretch(1)
 
         self._export_btn = QPushButton(header)
@@ -440,24 +937,36 @@ class ResearchPage(QWidget):
         self._export_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._export_btn.setIcon(load_icon(self.assets_dir, "download.svg", 17, TEAL["links"]))
         self._export_btn.setIconSize(icon_size(17))
-        self._export_btn.setToolTip("Експорт результатів серії (TXT, CSV)")
+        self._export_btn.setToolTip("Експорт результатів дослідження (TXT, CSV)")
         self._export_btn.setEnabled(False)
         self._export_btn.clicked.connect(self._on_export_clicked)
         h_lay.addWidget(self._export_btn)
 
         layout.addWidget(header)
 
+        self._stale_banner = self._build_stale_banner(card)
+        stale_wrap = QWidget(card)
+        stale_wrap_lay = QVBoxLayout(stale_wrap)
+        stale_wrap_lay.setContentsMargins(16, 12, 16, 0)
+        stale_wrap_lay.setSpacing(0)
+        stale_wrap_lay.addWidget(self._stale_banner)
+        self._stale_banner_wrap = stale_wrap
+        self._stale_banner_wrap.hide()
+        layout.addWidget(self._stale_banner_wrap)
+
         self._right_stack = QStackedWidget(card)
 
+        # Індекс 0: порожній стан
         empty = QWidget()
         e_lay = QVBoxLayout(empty)
         e_lay.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        e_lbl = QLabel("Оберіть базову задачу та запустіть дослідження.", empty)
-        e_lbl.setStyleSheet("font-size: 16px; color: #62636C;")
-        e_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        e_lay.addWidget(e_lbl)
+        self._empty_lbl = QLabel("Оберіть базову задачу та запустіть дослідження.", empty)
+        self._empty_lbl.setStyleSheet("font-size: 16px; color: #62636C;")
+        self._empty_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        e_lay.addWidget(self._empty_lbl)
         self._right_stack.addWidget(empty)
 
+        # Індекс 1: вкладка "Результати" (метрики + таблиця активного експерименту)
         self._results_scroll = QScrollArea()
         self._results_scroll.setWidgetResizable(True)
         self._results_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -469,10 +978,74 @@ class ResearchPage(QWidget):
         self._results_scroll.setWidget(self._results_container)
         self._right_stack.addWidget(self._results_scroll)
 
+        # Індекс 2: вкладка "Графіки" (графік активного експерименту)
+        self._plots_scroll = QScrollArea()
+        self._plots_scroll.setWidgetResizable(True)
+        self._plots_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._plots_container = QWidget()
+        self._plots_container.setMinimumWidth(0)
+        self._plots_layout = QVBoxLayout(self._plots_container)
+        self._plots_layout.setContentsMargins(20, 20, 20, 28)
+        self._plots_layout.setSpacing(16)
+        self._plots_scroll.setWidget(self._plots_container)
+        self._right_stack.addWidget(self._plots_scroll)
+
         layout.addWidget(self._right_stack, 1)
-        self._right_stack.setCurrentIndex(0)
+        self._set_right_tab("results")
         return card
 
+    def _has_active_data(self) -> bool:
+        if self._active_mode == "series_n":
+            return self._last_series is not None
+        return self._last_compare is not None
+
+    def _sync_stale_banner(self) -> None:
+        if self._active_mode == "series_n":
+            show = self._last_series is not None and self._series_stale
+        else:
+            show = self._last_compare is not None and self._compare_stale
+        self._stale_banner_wrap.setVisible(show)
+
+    def _on_research_mode_changed(self, mode: str) -> None:
+        self._apply_research_mode(mode)
+        self._render_active_mode_output()
+
+    def _set_right_tab(self, key: str) -> None:
+        self._active_right_tab = key
+        for tab_key, btn in self._right_tab_btns.items():
+            btn.setProperty("active", tab_key == key)
+            btn.style().unpolish(btn)
+            btn.style().polish(btn)
+
+        has_data = self._has_active_data()
+        self._export_btn.setEnabled(has_data)
+        if not has_data:
+            self._right_stack.setCurrentIndex(0)
+            if self._active_mode == "series_n":
+                self._empty_lbl.setText("Оберіть базову задачу та запустіть серію за n.")
+            else:
+                self._empty_lbl.setText("Оберіть базову задачу та запустіть порівняння методів.")
+        else:
+            self._right_stack.setCurrentIndex(1 if key == "results" else 2)
+        self._sync_stale_banner()
+
+    def _render_active_mode_output(self) -> None:
+        """Відображає результати та графіки для поточного обраного типу експерименту."""
+        for card in self._active_plot_cards:
+            card.close_figure()
+        self._active_plot_cards.clear()
+        self._clear_layout(self._results_layout)
+        self._clear_layout(self._plots_layout)
+        self._open_calc_btn = None
+        self._selected_hint_lbl = None
+
+        if self._active_mode == "series_n" and self._last_series is not None:
+            self._render_series_views(self._last_series)
+        elif self._active_mode == "compare_methods" and self._last_compare is not None:
+            self._render_compare_views(self._last_compare)
+
+        self._set_right_tab(self._active_right_tab)
+        
     # ------------------------------------------------------------------
     # Синхронізація даних, одиниць кутів і базової задачі
     # ------------------------------------------------------------------
@@ -501,31 +1074,71 @@ class ResearchPage(QWidget):
             self._preset_combo.blockSignals(False)
 
     def set_angle_unit(self, unit: str) -> None:
-        self._angle_unit = normalize_angle_unit(unit)
+        new_unit = normalize_angle_unit(unit)
+        old_unit = self._angle_unit
+        self._angle_unit = new_unit
+
+        a_sym = angle_symbol(new_unit)
+        v_sym = velocity_symbol(new_unit)
+        self._lim_a1.set_unit(a_sym)
+        self._lim_a2.set_unit(a_sym)
+        self._lim_da1.set_unit(v_sym)
+        self._lim_da2.set_unit(v_sym)
+
+        if old_unit != new_unit:
+            self._suppress_stale = True
+            try:
+                for rng in (self._lim_a1, self._lim_a2):
+                    lo, hi = rng.values()
+                    new_lo = (
+                        round_angle_for_input(convert_angle(lo, old_unit, new_unit), new_unit)
+                        if lo is not None
+                        else None
+                    )
+                    new_hi = (
+                        round_angle_for_input(convert_angle(hi, old_unit, new_unit), new_unit)
+                        if hi is not None
+                        else None
+                    )
+                    rng.set_values(new_lo, new_hi)
+                for inp in (self._lim_da1, self._lim_da2):
+                    val = inp.value()
+                    if val is not None:
+                        inp.set_value(round_angle_for_input(convert_angle(val, old_unit, new_unit), new_unit))
+            finally:
+                self._suppress_stale = False
+
         self._render_base_summary()
+        
+        if (
+            self._active_mode == "compare_methods"
+            and self._last_compare is not None
+            and self._last_compare.setup.has_drives()
+        ):
+            self._render_active_mode_output()
 
     def sync_initial_from_calculation(self) -> None:
-        """Автоматично підтягує заповнену форму з \"Розрахунку\", якщо базову задачу ще не обрано."""
+        """Автоматично підтягує заповнену форму з "Розрахунку", якщо базову задачу ще не обрано."""
         if self._base_config is not None or self._get_calculation_config is None:
             return
         cfg = self._get_calculation_config()
         ang = cfg.get("angles_deg") or {}
         if all(ang.get(k) is not None for k in ("alpha_1_start", "alpha_1_end", "alpha_2_start", "alpha_2_end")):
-            self._apply_base_config(cfg, "Параметри з вкладки \"Розрахунок\"", reset_preset_combo=True)
+            self._apply_base_config(cfg, 'З "Розрахунку"', reset_preset_combo=True)
 
     def pull_from_calculation(self) -> None:
         if self._get_calculation_config is None:
             return
         cfg = self._get_calculation_config()
-        self._apply_base_config(cfg, "Параметри з вкладки \"Розрахунок\"", reset_preset_combo=True)
-        self.toastRequested.emit("Базову задачу оновлено", "Скопійовано з вкладки \"Розрахунок\"")
+        self._apply_base_config(cfg, 'З "Розрахунку"', reset_preset_combo=True)
+        self.toastRequested.emit("Базову задачу оновлено", 'Скопійовано з вкладки "Розрахунок"')
 
     def _on_preset_activated(self, index: int) -> None:
         key = str(self._preset_combo.itemData(index) or "")
         rec = self._preset_lookup.get(key)
         if rec is None:
             return
-        self._apply_base_config(dict(rec.config), f"Сценарій: {rec.name}", reset_preset_combo=False)
+        self._apply_base_config(dict(rec.config), "Сценарій", reset_preset_combo=False)
         self.toastRequested.emit("Базову задачу обрано", rec.name)
 
     def _on_import_clicked(self) -> None:
@@ -542,8 +1155,9 @@ class ResearchPage(QWidget):
         except Exception as exc:
             self._show_error(f"Не вдалося прочитати JSON-файл: {exc}")
             return
-        self._apply_base_config(cfg, f"Файл: {Path(path_str).name}", reset_preset_combo=True)
-        self.toastRequested.emit("Базову задачу імпортовано", Path(path_str).name)
+        fname = Path(path_str).name
+        self._apply_base_config(cfg, f"JSON: {fname}", reset_preset_combo=True)
+        self.toastRequested.emit("Базову задачу імпортовано", fname)
 
     def _apply_base_config(
         self,
@@ -555,27 +1169,77 @@ class ResearchPage(QWidget):
         self._base_config = dict(cfg)
         self._base_source_label = source_label
 
-        if reset_preset_combo:
-            self._preset_combo.blockSignals(True)
-            self._preset_combo.setCurrentIndex(0)
-            self._preset_combo.blockSignals(False)
+        self._suppress_stale = True
+        try:
+            if reset_preset_combo:
+                self._preset_combo.blockSignals(True)
+                self._preset_combo.setCurrentIndex(0)
+                self._preset_combo.blockSignals(False)
 
-        m_key = cfg.get("method_key")
-        if m_key:
-            idx = self._method_combo.findData(str(m_key))
-            if idx >= 0:
-                self._method_combo.setCurrentIndex(idx)
+            m_key = cfg.get("method_key")
+            if m_key:
+                idx = self._method_combo.findData(str(m_key))
+                if idx >= 0:
+                    self._method_combo.setCurrentIndex(idx)
 
-        self._num_points_input.set_int_value(int(cfg.get("num_points") or 200))
-        self._max_iter_input.set_int_value(int(cfg.get("max_iter") or 200))
-        tol_v = cfg.get("tol")
-        self._tol_input.set_text(_fmt_tol(float(tol_v) if tol_v is not None else None))
-        has_drives = self._config_has_drives(cfg)
-        self._compare_drives_chk.setEnabled(has_drives)
-        self._compare_drives_chk.setChecked(bool(cfg.get("compare_without_drives", False)) and has_drives)
+            n_cfg = cfg.get("n_harmonics")
+            if n_cfg is not None and 1 <= int(n_cfg) <= 20:
+                self._compare_n_input.set_int_value(int(n_cfg))
+
+            self._num_points_input.set_int_value(int(cfg.get("num_points") or 200))
+            self._max_iter_input.set_int_value(int(cfg.get("max_iter") or 200))
+            tol_v = cfg.get("tol")
+            self._tol_input.set_text(_fmt_tol(float(tol_v) if tol_v is not None else None))
+
+            restarts = cfg.get("restarts")
+            self._restarts_input.set_int_value(int(restarts) if restarts is not None else 0)
+            self._seed_input.set_int_value(cfg.get("seed"))
+            scale_v = cfg.get("start_scale")
+            self._start_scale_input.set_value(float(scale_v) if scale_v is not None else 0.1)
+            self._sync_multistart_fields()
+
+            def _deg_to_ui(v: Any) -> Optional[float]:
+                return (
+                    round_angle_for_input(convert_angle(float(v), ANGLE_DEG, self._angle_unit), self._angle_unit)
+                    if v is not None
+                    else None
+                )
+
+            def _rad_to_ui(v: Any) -> Optional[float]:
+                return (
+                    round_angle_for_input(rad_to_display(float(v), self._angle_unit), self._angle_unit)
+                    if v is not None
+                    else None
+                )
+
+            raw_lim = cfg.get("limits")
+            lim: dict[str, Any] = raw_lim if isinstance(raw_lim, dict) else {}
+            self._lim_a1.set_values(_deg_to_ui(lim.get("alpha_1_min_deg")), _deg_to_ui(lim.get("alpha_1_max_deg")))
+            self._lim_a2.set_values(_deg_to_ui(lim.get("alpha_2_min_deg")), _deg_to_ui(lim.get("alpha_2_max_deg")))
+            self._lim_da1.set_value(_rad_to_ui(lim.get("max_d_alpha_1")))
+            self._lim_da2.set_value(_rad_to_ui(lim.get("max_d_alpha_2")))
+            self._lim_u1.set_value(lim.get("max_u_1"))
+            self._lim_u2.set_value(lim.get("max_u_2"))
+
+            has_drives = self._config_has_drives(cfg)
+            self._compare_drives_chk.setEnabled(has_drives)
+            self._compare_drives_chk.setChecked(bool(cfg.get("compare_without_drives", False)) and has_drives)
+        finally:
+            self._suppress_stale = False
 
         self._render_base_summary()
         self._update_n_series_preview()
+        self._update_compare_n_preview()
+        self._mark_stale("both")
+
+    def _sync_multistart_fields(self) -> None:
+        restarts = self._restarts_input.int_value()
+        active = restarts is not None and restarts > 0
+        self._seed_input.setEnabled(active)
+        self._start_scale_input.setEnabled(active)
+        if not active:
+            self._seed_input.set_invalid(False)
+            self._start_scale_input.set_invalid(False)
 
     @staticmethod
     def _config_has_drives(cfg: dict[str, Any]) -> bool:
@@ -587,6 +1251,13 @@ class ResearchPage(QWidget):
         if u2 is None:
             u2 = cfg.get("drive_2") is not None if mode == "cycle" else False
         return bool(u1 or u2)
+
+    @staticmethod
+    def _config_g(cfg: dict[str, Any]) -> float:
+        g_v = cfg.get("g")
+        if g_v is not None and float(g_v) == 0.0:
+            return 0.0
+        return 9.81
 
     def _resolve_manipulator(self, cfg: dict[str, Any]) -> Optional[ManipulatorRecord]:
         if not self._records:
@@ -606,18 +1277,31 @@ class ResearchPage(QWidget):
 
     def _render_base_summary(self) -> None:
         if self._base_config is None:
-            self._base_source_lbl.setText("Базову задачу не обрано")
-            self._base_summary_lbl.setText(
-                "Оберіть збережений сценарій зі списку вище, імпортуйте JSON або натисніть \"З \"Розрахунку\"\"."
-            )
+            self._base_empty_lbl.show()
+            self._base_filled_wrap.hide()
             return
+
+        self._base_empty_lbl.hide()
+        self._base_filled_wrap.show()
 
         cfg = self._base_config
         rec = self._resolve_manipulator(cfg)
-        self._base_source_lbl.setText(self._base_source_label or "Базова задача")
+        self._sum_manip_lbl.setText(rec.name if rec is not None else "Маніпулятор не знайдено")
+
+        badge = self._base_source_label or "Базова задача"
+        self._sum_source_chip.setToolTip(badge)
+        if badge.startswith("JSON: ") and len(badge) > 22:
+            self._sum_source_chip.setText(badge[:19] + "…")
+        else:
+            self._sum_source_chip.setText(badge)
 
         mode_names = {"cycle": "Повний цикл", "phase1": "Лише фаза 1", "phase2": "Лише фаза 2"}
         mode = str(cfg.get("mode", "cycle"))
+        self._sum_mode_val.setText(mode_names.get(mode, mode))
+
+        is_horiz = self._config_g(cfg) == 0.0
+        self._sum_plane_val.setText("Горизонтальна (g = 0)" if is_horiz else "Вертикальна (g = 9.81)")
+
         ang = cfg.get("angles_deg") or {}
         a_sym = angle_symbol(self._angle_unit)
 
@@ -626,23 +1310,22 @@ class ResearchPage(QWidget):
                 return "—"
             return format_angle_value(math.radians(float(val)), self._angle_unit, decimals_deg=1, decimals_rad=2)
 
-        lines = [
-            f"Маніпулятор: {rec.name if rec is not None else 'немає у базі'}",
-            f"Режим: {mode_names.get(mode, mode)} · "
-            f"α₁: {fmt_deg(ang.get('alpha_1_start'))} → {fmt_deg(ang.get('alpha_1_end'))} {a_sym} · "
-            f"α₂: {fmt_deg(ang.get('alpha_2_start'))} → {fmt_deg(ang.get('alpha_2_end'))} {a_sym}",
-        ]
+        self._sum_a1_val.setText(f"{fmt_deg(ang.get('alpha_1_start'))} → {fmt_deg(ang.get('alpha_1_end'))} {a_sym}")
+        self._sum_a2_val.setText(f"{fmt_deg(ang.get('alpha_2_start'))} → {fmt_deg(ang.get('alpha_2_end'))} {a_sym}")
 
         phase_parts: list[str] = []
         if mode in ("cycle", "phase1"):
             t1 = cfg.get("T_1")
-            m = cfg.get("payload_mass")
             phase_parts.append(f"T₁ = {format_clean_float(float(t1))} с" if t1 is not None else "T₁ = —")
-            phase_parts.append(f"m = {format_clean_float(float(m))} кг" if m is not None else "m = —")
         if mode in ("cycle", "phase2"):
             t2 = cfg.get("T_2")
             phase_parts.append(f"T₂ = {format_clean_float(float(t2))} с" if t2 is not None else "T₂ = —")
-        lines.append(" · ".join(phase_parts))
+        if mode in ("cycle", "phase1"):
+            m = cfg.get("payload_mass")
+            phase_parts.append(f"m = {format_clean_float(float(m))} кг" if m is not None else "m = —")
+        elif mode == "phase2":
+            phase_parts.append("без вантажу")
+        self._sum_time_val.setText(" · ".join(phase_parts) if phase_parts else "—")
 
         u1 = cfg.get("use_drive_1")
         u2 = cfg.get("use_drive_2")
@@ -652,25 +1335,15 @@ class ResearchPage(QWidget):
             u2 = cfg.get("drive_2") is not None if mode == "cycle" else False
         if u1 or u2:
             d_list = [name for flag, name in ((u1, "O₁"), (u2, "O₂")) if flag]
-            lines.append(f"Пасивні приводи: {', '.join(d_list)}")
+            self._sum_drives_val.setText(", ".join(d_list))
+            self._sum_drives_val.setStyleSheet(
+                f"font-size: 13px; font-weight: 600; color: {TEAL['links']}; background: transparent; border: none;"
+            )
         else:
-            lines.append("Пасивні приводи: вимкнено")
-
-        restarts = int(cfg.get("restarts") or 0)
-        lim = cfg.get("limits") or {}
-        has_lim = any(lim.get(k) is not None for k in (
-            "alpha_1_min_deg", "alpha_1_max_deg", "alpha_2_min_deg", "alpha_2_max_deg",
-            "max_d_alpha_1", "max_d_alpha_2", "max_u_1", "max_u_2",
-        ))
-        extras: list[str] = []
-        if restarts > 0:
-            extras.append(f"мультистарт: +{restarts}")
-        if has_lim:
-            extras.append("обмеження на рух: увімкнено")
-        if extras:
-            lines.append(" · ".join(extras))
-
-        self._base_summary_lbl.setText("\n".join(lines))
+            self._sum_drives_val.setText("Вимкнено")
+            self._sum_drives_val.setStyleSheet(
+                "font-size: 13px; font-weight: 500; color: #6B6E78; background: transparent; border: none;"
+            )
 
     # ------------------------------------------------------------------
     # Валідація та збір ExperimentSetup
@@ -699,6 +1372,15 @@ class ResearchPage(QWidget):
             f"Запусків: {len(vals)} (n = {sizes}; розмір z від {mult * vals[0]} до {mult * vals[-1]})"
         )
 
+    def _update_compare_n_preview(self) -> None:
+        mode = str((self._base_config or {}).get("mode", "cycle"))
+        mult = 8 if mode == "cycle" else 4
+        n_val = self._compare_n_input.int_value()
+        if n_val is None or n_val < 1:
+            self._compare_z_size_lbl.setText(f"розмір z = {mult}n")
+        else:
+            self._compare_z_size_lbl.setText(f"розмір z = {mult}n = {mult * n_val}")
+
     def _clear_validation(self) -> None:
         self._error_banner.hide()
         self._error_banner.clear()
@@ -707,36 +1389,40 @@ class ResearchPage(QWidget):
             self._n_series_input.setToolTip("")
             self._n_series_input.style().unpolish(self._n_series_input)
             self._n_series_input.style().polish(self._n_series_input)
-        for w in (self._num_points_input, self._max_iter_input, self._tol_input):
+        for w in (
+            self._compare_n_input,
+            self._num_points_input,
+            self._max_iter_input,
+            self._tol_input,
+            self._restarts_input,
+            self._seed_input,
+            self._start_scale_input,
+            self._lim_a1,
+            self._lim_a2,
+            self._lim_da1,
+            self._lim_da2,
+            self._lim_u1,
+            self._lim_u2,
+        ):
             w.set_invalid(False)
 
     def _show_error(self, message: str) -> None:
         self._error_banner.setText(message)
         self._error_banner.show()
 
-    def _collect_run_inputs(
+    def _collect_base_and_solver_inputs(
         self,
-    ) -> Optional[tuple[ManipulatorRecord, ExperimentSetup, list[int], OptimizerOptions]]:
-        self._clear_validation()
+    ) -> Optional[tuple[ManipulatorRecord, ExperimentSetup, OptimizerOptions]]:
         if self._base_config is None:
             self._show_error(
-                "Спочатку оберіть базову задачу (сценарій, JSON або кнопку \"З \"Розрахунку\"\")."
+                'Спочатку оберіть базову задачу (сценарій, JSON або кнопку З "Розрахунку").'
             )
             return None
 
         cfg = self._base_config
         rec = self._resolve_manipulator(cfg)
         if rec is None:
-            self._show_error("У базі немає жодного маніпулятора. Створіть його на вкладці \"Маніпулятори\".")
-            return None
-
-        n_values, n_err = parse_n_series(self._n_series_input.text())
-        if n_err:
-            self._n_series_input.setProperty("invalid", True)
-            self._n_series_input.setToolTip(n_err)
-            self._n_series_input.style().unpolish(self._n_series_input)
-            self._n_series_input.style().polish(self._n_series_input)
-            self._show_error(n_err)
+            self._show_error('У базі немає жодного маніпулятора. Створіть його на вкладці "Маніпулятори".')
             return None
 
         mode = str(cfg.get("mode", "cycle"))
@@ -793,11 +1479,12 @@ class ResearchPage(QWidget):
                         )
                 else:
                     fv = float(raw_v)
-                    if fv < lo - 1e-6 or fv > hi + 1e-6:
+                    bound_tol = 1e-4 if key == "theta" else 1e-6
+                    if fv < lo - bound_tol or fv > hi + bound_tol:
                         raise ValueError(
                             f"Стартове значення {key}{joint} у базовій задачі виходить за межі маніпулятора."
                         )
-                    vals.append(fv)
+                    vals.append(min(max(fv, lo), hi))
 
             return rec.make_drive_setup(
                 joint,
@@ -814,39 +1501,87 @@ class ResearchPage(QWidget):
             self._show_error(str(exc))
             return None
 
+        errors: list[str] = []
+
         num_points = self._num_points_input.int_value()
         if num_points is None or num_points < 20:
-            self._num_points_input.set_invalid(True, "Кількість точок має бути ≥ 20.")
-            self._show_error("Кількість точок сітки має бути ≥ 20.")
-            return None
+            self._num_points_input.set_invalid(True, "Кількість точок має бути цілим числом ≥ 20.")
+            errors.append("Кількість точок дискретизації має бути ≥ 20.")
+            num_points = 200
 
         max_iter = self._max_iter_input.int_value()
         if max_iter is None or max_iter < 10:
-            self._max_iter_input.set_invalid(True, "Максимум ітерацій має бути ≥ 10.")
-            self._show_error("Максимум ітерацій має бути ≥ 10.")
-            return None
+            self._max_iter_input.set_invalid(True, "Максимум ітерацій має бути цілим числом ≥ 10.")
+            errors.append("Максимум ітерацій має бути ≥ 10.")
+            max_iter = 200
 
         tol_val = self._tol_input.value()
         if tol_val is None or tol_val <= 0:
-            self._tol_input.set_invalid(True, "Точність tol має бути додатною.")
-            self._show_error("Точність tol має бути додатним числом.")
-            return None
+            self._tol_input.set_invalid(True, "Точність tol має бути додатним числом (напр. 1e-4).")
+            errors.append("Точність tol має бути додатним числом.")
+            tol_val = 1e-4
 
-        raw_lim = cfg.get("limits") or {}
-        lim_a1 = (
-            (math.radians(float(raw_lim["alpha_1_min_deg"])), math.radians(float(raw_lim["alpha_1_max_deg"])))
-            if raw_lim.get("alpha_1_min_deg") is not None and raw_lim.get("alpha_1_max_deg") is not None
-            else None
-        )
-        lim_a2 = (
-            (math.radians(float(raw_lim["alpha_2_min_deg"])), math.radians(float(raw_lim["alpha_2_max_deg"])))
-            if raw_lim.get("alpha_2_min_deg") is not None and raw_lim.get("alpha_2_max_deg") is not None
-            else None
-        )
-        lim_da1 = float(raw_lim["max_d_alpha_1"]) if raw_lim.get("max_d_alpha_1") is not None else None
-        lim_da2 = float(raw_lim["max_d_alpha_2"]) if raw_lim.get("max_d_alpha_2") is not None else None
-        lim_u1 = float(raw_lim["max_u_1"]) if raw_lim.get("max_u_1") is not None else None
-        lim_u2 = float(raw_lim["max_u_2"]) if raw_lim.get("max_u_2") is not None else None
+        restarts = self._restarts_input.int_value()
+        if restarts is None or restarts < 0:
+            self._restarts_input.set_invalid(True, "Кількість випадкових стартів має бути ≥ 0.")
+            errors.append("Кількість випадкових стартів має бути ≥ 0.")
+            restarts = 0
+
+        seed_val: Optional[int] = None
+        scale_val = 0.1
+        if restarts > 0:
+            if self._seed_input.text():
+                parsed_seed = self._seed_input.int_value()
+                if parsed_seed is None or parsed_seed < 0:
+                    self._seed_input.set_invalid(True, "Seed має бути цілим невід'ємним числом або порожнім.")
+                    errors.append("Seed має бути цілим невід'ємним числом.")
+                else:
+                    seed_val = parsed_seed
+
+            sv = self._start_scale_input.value()
+            if sv is None or sv <= 0:
+                self._start_scale_input.set_invalid(True, "Розкид старту σ має бути додатним числом.")
+                errors.append("Розкид старту σ має бути додатним числом.")
+            else:
+                scale_val = sv
+
+        def read_angle_limit(rng_inp: RangeInput, name: str) -> Optional[tuple[float, float]]:
+            lo, hi = rng_inp.values()
+            if lo is None and hi is None:
+                return None
+            if lo is None or hi is None:
+                rng_inp.set_invalid(True, f"Вкажіть обидві межі для {name} або залиште обидві порожніми.")
+                errors.append(f"Для обмеження {name} потрібно задати обидві межі (мін і макс).")
+                return None
+            if lo >= hi:
+                rng_inp.set_invalid(True, f"Мінімум {name} має бути строго меншим за максимум.")
+                errors.append(f"Для обмеження {name} мінімум має бути меншим за максимум.")
+                return None
+            return (display_to_rad(lo, self._angle_unit), display_to_rad(hi, self._angle_unit))
+
+        def read_cap_limit(inp: UnitNumberInput, name: str) -> Optional[float]:
+            if not inp.text():
+                return None
+            val = inp.value()
+            if val is None or val <= 0:
+                inp.set_invalid(True, f"Обмеження {name} має бути додатним числом.")
+                errors.append(f"Обмеження {name} має бути додатним числом.")
+                return None
+            return val
+
+        lim_a1 = read_angle_limit(self._lim_a1, "α₁")
+        lim_a2 = read_angle_limit(self._lim_a2, "α₂")
+        lim_da1 = read_cap_limit(self._lim_da1, "|α̇₁|")
+        lim_da2 = read_cap_limit(self._lim_da2, "|α̇₂|")
+        lim_u1 = read_cap_limit(self._lim_u1, "|u₁|")
+        lim_u2 = read_cap_limit(self._lim_u2, "|u₂|")
+
+        lim_da1 = display_to_rad(lim_da1, self._angle_unit) if lim_da1 is not None else None
+        lim_da2 = display_to_rad(lim_da2, self._angle_unit) if lim_da2 is not None else None
+
+        if errors:
+            self._show_error(errors[0])
+            return None
 
         limits: Optional[TrajectoryLimits] = None
         if any(v is not None for v in (lim_a1, lim_a2, lim_da1, lim_da2, lim_u1, lim_u2)):
@@ -880,7 +1615,9 @@ class ResearchPage(QWidget):
                 alpha_2_start=math.radians(float(ang["alpha_2_start"])),
                 alpha_2_end=math.radians(float(ang["alpha_2_end"])),
             )
-        operation = OperationConfig(angles=angles, T_1=t1_val, T_2=t2_val, payload_mass=mass_val)
+
+        g_val = self._config_g(cfg)
+        operation = OperationConfig(angles=angles, T_1=t1_val, T_2=t2_val, payload_mass=mass_val, g=g_val)
         setup = ExperimentSetup(
             manipulator=rec.to_manipulator_params(),
             operation=operation,
@@ -894,49 +1631,87 @@ class ResearchPage(QWidget):
         options = OptimizerOptions(
             epsilon=tol_val,
             max_iter=max_iter,
-            restarts=int(cfg.get("restarts") or 0),
-            seed=cfg.get("seed"),
-            start_scale=float(cfg.get("start_scale") or 0.1),
+            restarts=restarts,
+            seed=seed_val,
+            start_scale=scale_val,
             method=str(self._method_combo.currentData() or "rosenbrock"),
         )
-        return rec, setup, n_values, options
+        return rec, setup, options
 
     # ------------------------------------------------------------------
-    # Запуск і завершення воркера серії
+    # Запуск і завершення фонових воркерів
     # ------------------------------------------------------------------
     def _on_run_clicked(self) -> None:
         if self._worker is not None and self._worker.isRunning():
             return
 
-        collected = self._collect_run_inputs()
-        if collected is None:
+        self._clear_validation()
+        common = self._collect_base_and_solver_inputs()
+        if common is None:
             return
-        rec, setup, n_values, options = collected
+        rec, setup, options = common
+
+        if self._active_mode == "series_n":
+            n_values, n_err = parse_n_series(self._n_series_input.text())
+            if n_err:
+                self._n_series_input.setProperty("invalid", True)
+                self._n_series_input.setToolTip(n_err)
+                self._n_series_input.style().unpolish(self._n_series_input)
+                self._n_series_input.style().polish(self._n_series_input)
+                self._show_error(n_err)
+                return
+
+            worker: Union[SeriesNWorker, MethodsCompareWorker] = SeriesNWorker(
+                manipulator_record=rec,
+                setup=setup,
+                n_values=n_values,
+                warm_start=self._warm_start_chk.isChecked(),
+                options=options,
+                method_name=self._method_combo.currentText(),
+                compare_without_drives=self._compare_drives_chk.isChecked(),
+                parent=self,
+            )
+            worker.completed.connect(self._on_series_completed)
+        else:
+            selected_methods = [
+                (m_key, m_label)
+                for m_key, m_label in _ALL_METHODS
+                if self._method_checks[m_key].isChecked()
+            ]
+            if len(selected_methods) < 2:
+                self._show_error("Для порівняння оберіть щонайменше 2 методи оптимізації.")
+                return
+
+            n_val = self._compare_n_input.int_value()
+            if n_val is None or n_val < 1 or n_val > 20:
+                self._compare_n_input.set_invalid(True, "Кількість гармонік n має бути від 1 до 20.")
+                self._show_error("Вкажіть кількість гармонік n (ціле число від 1 до 20).")
+                return
+
+            worker = MethodsCompareWorker(
+                manipulator_record=rec,
+                setup=setup,
+                n_harmonics=n_val,
+                methods=selected_methods,
+                options=options,
+                warm_start=self._cmp_warm_start_chk.isChecked(),
+                parent=self,
+            )
+            worker.completed.connect(self._on_compare_completed)
 
         self._run_btn.setEnabled(False)
         self._progress_dialog = ProgressDialog(self.window())
-        self._worker = SeriesNWorker(
-            manipulator_record=rec,
-            setup=setup,
-            n_values=n_values,
-            warm_start=self._warm_start_chk.isChecked(),
-            options=options,
-            method_name=self._method_combo.currentText(),
-            compare_without_drives=self._compare_drives_chk.isChecked(),
-            parent=self,
-        )
-        self._progress_dialog.stopRequested.connect(self._worker.request_stop)
-        self._worker.completed.connect(self._on_series_completed)
-        self._worker.progress.connect(self._progress_dialog.set_status)
-        self._worker.cancelled.connect(self._on_worker_cancelled)
-        self._worker.failed.connect(self._on_worker_failed)
+        self._worker = worker
+        self._progress_dialog.stopRequested.connect(worker.request_stop)
+        worker.progress.connect(self._progress_dialog.set_status)
+        worker.cancelled.connect(self._on_worker_cancelled)
+        worker.failed.connect(self._on_worker_failed)
 
         self._progress_dialog.start()
         self._progress_dialog.show()
-        worker = self._worker
         QTimer.singleShot(25, lambda: self._start_worker_if_active(worker))
 
-    def _start_worker_if_active(self, worker: SeriesNWorker) -> None:
+    def _start_worker_if_active(self, worker: QThread) -> None:
         if self._worker is worker and not worker.isRunning():
             worker.start(QThread.Priority.LowPriority)
 
@@ -954,22 +1729,40 @@ class ResearchPage(QWidget):
     def stop_active_worker(self) -> None:
         if self._worker is not None and self._worker.isRunning():
             self._worker.request_stop()
-            self._worker.wait(3000)
+            self._worker.wait(5000)
 
     def _on_series_completed(self, series: SeriesNRunPayload) -> None:
         self._cleanup_worker()
         self._last_series = series
-        self._selected_row = min(range(len(series.runs)), key=lambda i: series.runs[i].result.optimal_energy)
-        self._render_series_results(series)
-        self._right_stack.setCurrentIndex(1)
-        self._export_btn.setEnabled(True)
+        self._series_stale = False
+        self._selected_series_row = find_series_n_best_index(series)
+        self._active_right_tab = "results"
+        self._render_active_mode_output()
 
-        best_run = series.runs[self._selected_row]
+        best_run = series.runs[self._selected_series_row]
         change_str = _fmt_change_pct(series.baseline.optimal_energy, best_run.result.optimal_energy)
         self.toastRequested.emit(
             "Дослідження завершено",
             f"краще n = {best_run.n_harmonics}: {_fmt_num(best_run.result.optimal_energy, 2)} Дж "
             f"({change_str}) за {_fmt_duration(series.total_elapsed_time)}",
+        )
+
+    def _on_compare_completed(self, cmp_payload: MethodsComparePayload) -> None:
+        self._cleanup_worker()
+        self._last_compare = cmp_payload
+        self._compare_stale = False
+        self._selected_compare_row = min(
+            range(len(cmp_payload.runs)), key=lambda i: cmp_payload.runs[i].result.optimal_energy
+        )
+        self._active_right_tab = "results"
+        self._render_active_mode_output()
+
+        best_run = cmp_payload.runs[self._selected_compare_row]
+        change_str = _fmt_change_pct(cmp_payload.baseline.optimal_energy, best_run.result.optimal_energy)
+        self.toastRequested.emit(
+            "Порівняння завершено",
+            f"найкращий: {best_run.method_name} ({_fmt_num(best_run.result.optimal_energy, 2)} Дж, "
+            f"{change_str}) за {_fmt_duration(cmp_payload.total_elapsed_time)}",
         )
 
     def _on_worker_cancelled(self) -> None:
@@ -988,7 +1781,7 @@ class ResearchPage(QWidget):
             self._on_run_clicked()
 
     # ------------------------------------------------------------------
-    # Рендеринг результатів серії
+    # Спільні хелпери рендерингу результатів
     # ------------------------------------------------------------------
     def _clear_layout(self, layout: QLayout) -> None:
         while layout.count():
@@ -1005,27 +1798,20 @@ class ResearchPage(QWidget):
                 if sub is not None:
                     self._clear_layout(sub)
 
-    def _render_series_results(self, series: SeriesNRunPayload) -> None:
-        if self._series_plot_card is not None:
-            self._series_plot_card.close_figure()
-            self._series_plot_card = None
+    @staticmethod
+    def _build_metric_header(
+        host: QWidget,
+        base_e: float,
+        best_e: float,
+        chip_text: str,
+        secondary_chip: Optional[tuple[str, str]] = None,
+    ) -> QWidget:
+        wrap = QWidget(host)
+        outer = QVBoxLayout(wrap)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(8)
 
-        self._clear_layout(self._results_layout)
-        host = self._results_container
-        lay = self._results_layout
-
-        title = QLabel("Серія оптимізацій за n", host)
-        title.setObjectName("PageTitle")
-        title.setWordWrap(True)
-        lay.addWidget(title)
-
-        best_idx = min(range(len(series.runs)), key=lambda i: series.runs[i].result.optimal_energy)
-        best_run = series.runs[best_idx]
-        base_e = series.baseline.optimal_energy
-        best_e = best_run.result.optimal_energy
-
-        metric_wrap = QWidget(host)
-        metric_row = QHBoxLayout(metric_wrap)
+        metric_row = QHBoxLayout()
         metric_row.setContentsMargins(0, 0, 0, 0)
         metric_row.setSpacing(10)
 
@@ -1039,14 +1825,14 @@ class ResearchPage(QWidget):
             f"{_fmt_num(best_e, 2)}</span>"
             f"<span style='font-family: Poppins, Inter 18pt; font-size: 16px; font-weight: 700; color: {TEAL['links']};'>"
             f"&nbsp;Дж</span>",
-            metric_wrap,
+            wrap,
         )
-        badge = QLabel(_fmt_change_pct(base_e, best_e), metric_wrap)
+        badge = QLabel(_fmt_change_pct(base_e, best_e), wrap)
         badge.setObjectName("EnergyBadge")
         badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
         badge.setFixedHeight(26)
 
-        best_chip = QLabel(f"найкраще: n = {best_run.n_harmonics}", metric_wrap)
+        best_chip = QLabel(chip_text, wrap)
         best_chip.setStyleSheet(
             "font-size: 12.5px; font-weight: 600; color: #62636C; "
             "background: #F4F5F7; border: 1px solid #E0E1E6; border-radius: 12px; padding: 2px 10px;"
@@ -1055,41 +1841,76 @@ class ResearchPage(QWidget):
 
         metric_row.addWidget(metric_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
         metric_row.addWidget(badge, 0, Qt.AlignmentFlag.AlignVCenter)
-        metric_row.addWidget(best_chip, 0, Qt.AlignmentFlag.AlignVCenter)
-        metric_row.addStretch(1)
-        lay.addWidget(metric_wrap)
+        if secondary_chip is None:
+            metric_row.addWidget(best_chip, 0, Qt.AlignmentFlag.AlignVCenter)
+            metric_row.addStretch(1)
+            outer.addLayout(metric_row)
+        else:
+            metric_row.addStretch(1)
+            outer.addLayout(metric_row)
 
-        ws_text = "Warm Start" if series.warm_start else "незалежні старти (z̃ = 0)"
-        meta = QLabel(
-            f"{series.method_name} · {ws_text} · разом {_fmt_duration(series.total_elapsed_time)}",
-            host,
-        )
-        meta.setObjectName("SubText")
-        meta.setWordWrap(True)
-        lay.addWidget(meta)
+            chips_row = QHBoxLayout()
+            chips_row.setContentsMargins(0, 0, 0, 0)
+            chips_row.setSpacing(8)
+            chips_row.addWidget(best_chip)
 
-        has_nd = all(r.active_only_result is not None for r in series.runs)
-        headers = ["n", "E*, Дж"]
-        if has_nd:
-            headers.append("Без пр.")
-        headers.extend(["Зміна", "Ітер.", "Обчисл.", "Час"])
+            sec_text, sec_tip = secondary_chip
+            sec_chip = QLabel(sec_text, wrap)
+            sec_chip.setStyleSheet(
+                "font-size: 12.5px; font-weight: 600; color: #9A5B13; "
+                "background: #FFF7ED; border: 1px solid #F6C89F; border-radius: 12px; padding: 2px 10px;"
+            )
+            sec_chip.setFixedHeight(26)
+            sec_chip.setToolTip(sec_tip)
+            chips_row.addWidget(sec_chip)
+            chips_row.addStretch(1)
+            outer.addLayout(chips_row)
 
-        table = QTableWidget(len(series.runs), len(headers), host)
-        table.setHorizontalHeaderLabels(headers)
-        if has_nd:
-            nd_hdr = table.horizontalHeaderItem(2)
-            if nd_hdr is not None:
-                nd_hdr.setToolTip("Енергія без пасивних приводів, Дж")
-        table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-        table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
+        return wrap
+    
+    @staticmethod
+    def _align_table_headers(
+        table: QTableWidget,
+        left_cols: tuple[int, ...] = (0,),
+    ) -> None:
+        for c_i in range(table.columnCount()):
+            hdr_item = table.horizontalHeaderItem(c_i)
+            if hdr_item is not None:
+                align = (
+                    Qt.AlignmentFlag.AlignLeft
+                    if c_i in left_cols
+                    else Qt.AlignmentFlag.AlignRight
+                )
+                hdr_item.setTextAlignment(align | Qt.AlignmentFlag.AlignVCenter)
+
+    @staticmethod
+    def _style_summary_table(
+        table: QTableWidget,
+        compact: bool = False,
+        selectable: bool = True,
+    ) -> None:
+        if selectable:
+            table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+            table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
+            table.setCursor(Qt.CursorShape.PointingHandCursor)
+        else:
+            table.setSelectionMode(QTableWidget.SelectionMode.NoSelection)
+            table.setCursor(Qt.CursorShape.ArrowCursor)
         table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        table.setCursor(Qt.CursorShape.PointingHandCursor)
-
         table.setShowGrid(False)
+        table.setWordWrap(False)
         table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        pad_x = 5 if has_nd else 8
-        font_sz = "13px" if has_nd else "13.5px"
+        table.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+
+        pad_x = 6 if compact else 8
+        font_sz = "13px" if compact else "13.5px"
+        table.setItemDelegate(_SummaryTableDelegate(pad_x=pad_x, radius=7.0, parent=table))
+        vp = table.viewport()
+        if vp is not None:
+            vp.setAutoFillBackground(False)
+            vp.setStyleSheet("background: transparent;")
+
         table.setStyleSheet(
             f"QTableWidget {{ background: #FFFFFF; border: 1px solid #E0E1E6; border-radius: 8px; "
             f"font-size: {font_sz}; color: #1E1F24; }}"
@@ -1098,14 +1919,131 @@ class ResearchPage(QWidget):
             f"font-size: 12.5px; border: none; border-bottom: 1px solid #E0E1E6; padding: 0 {pad_x}px; }}"
             "QHeaderView::section:first { border-top-left-radius: 7px; }"
             "QHeaderView::section:last { border-top-right-radius: 7px; }"
-            f"QTableWidget::item {{ padding: 0 {pad_x}px; border-bottom: 1px solid #F0F1F4; }}"
-            f"QTableWidget::item:selected {{ background: {TEAL['interactive1']}; color: {TEAL['links']}; font-weight: 700; }}"
+            "QTableWidget::item { background: transparent; border: none; padding: 0px; }"
+            "QTableWidget::item:selected { background: transparent; border: none; }"
         )
+
+    def _build_action_row(
+        self,
+        host: QWidget,
+        selected_text: str,
+        on_open: Callable[[], None],
+    ) -> QHBoxLayout:
+        action_row = QHBoxLayout()
+        action_row.setContentsMargins(2, 0, 0, 2)
+        action_row.setSpacing(12)
+
+        self._selected_hint_lbl = QLabel(
+            f"Обрано: <b>{selected_text}</b>. Двічі клікніть рядок для детального перегляду.",
+            host,
+        )
+        self._selected_hint_lbl.setObjectName("SubText")
+        self._selected_hint_lbl.setWordWrap(True)
+        action_row.addWidget(self._selected_hint_lbl, 1)
+
+        self._open_calc_btn = QPushButton('Відкрити у "Розрахунку"', host)
+        self._open_calc_btn.setObjectName("OutlineTealButton")
+        self._open_calc_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._open_calc_btn.setFixedHeight(32)
+        self._open_calc_btn.setStyleSheet("font-size: 12.5px; padding: 0 12px;")
+        self._open_calc_btn.clicked.connect(on_open)
+        action_row.addWidget(self._open_calc_btn)
+        return action_row
+
+    def _render_series_views(self, series: SeriesNRunPayload) -> None:
+        host = self._results_container
+        lay = self._results_layout
+
+        title = QLabel("Серія оптимізацій за n", host)
+        title.setObjectName("PageTitle")
+        title.setWordWrap(True)
+        lay.addWidget(title)
+
+        best_idx = find_series_n_best_index(series)
+        best_run = series.runs[best_idx]
+        eff_iters, eff_evals, eff_times = series_n_effective_costs(series)
+        base_e = series.baseline.optimal_energy
+        best_e = best_run.result.optimal_energy
+
+        plateau_idx = find_series_n_plateau_index(series)
+        secondary_chip: Optional[tuple[str, str]] = None
+        plateau_tip = ""
+        if plateau_idx is not None:
+            p_run = series.runs[plateau_idx]
+            p_e = p_run.result.optimal_energy
+            total_gain = max(base_e - best_e, 1e-12)
+            achieved_pct = (base_e - p_e) / total_gain * 100.0
+            diff_j = p_e - best_e
+            plateau_tip = (
+                f"При n = {p_run.n_harmonics} уже досягнуто {achieved_pct:.1f}% загального зниження енергії "
+                f"({_fmt_num(p_e, 2)} Дж проти {_fmt_num(best_e, 2)} Дж при n = {best_run.n_harmonics}, "
+                f"різниця +{_fmt_num(diff_j, 2)} Дж). Подальше збільшення n дає мінімальний ефект."
+            )
+            secondary_chip = (f"◆ насичення: n = {p_run.n_harmonics}", plateau_tip)
+
+        lay.addWidget(
+            self._build_metric_header(
+                host,
+                base_e,
+                best_e,
+                f"★ найкраще: n = {best_run.n_harmonics}" if secondary_chip else f"найкраще: n = {best_run.n_harmonics}",
+                secondary_chip=secondary_chip,
+            )
+        )
+
+        mode_names = {"cycle": "Повний цикл", "phase1": "Лише фаза 1", "phase2": "Лише фаза 2"}
+        line1 = [
+            series.manipulator_record.name,
+            mode_names.get(series.setup.mode, series.setup.mode),
+        ]
+        if series.setup.get_g() == 0:
+            line1.append("горизонтальна (g = 0)")
+
+        line2 = [
+            series.method_name,
+            "Warm Start" if series.warm_start else "незалежні старти (z̃ = 0)",
+        ]
+        if series.options.restarts > 0:
+            line2.append(f"мультистарт +{series.options.restarts}")
+        line2.append(f"разом {_fmt_duration(series.total_elapsed_time)}")
+
+        meta = QLabel(" · ".join(line1) + "\n" + " · ".join(line2), host)
+        meta.setObjectName("SubText")
+        meta.setWordWrap(True)
+        lay.addWidget(meta)
+
+        has_nd = all(r.active_only_result is not None for r in series.runs)
+        headers = ["n", "E*, Дж"]
+        if has_nd:
+            headers.append("Без пр.")
+        if series.warm_start:
+            headers.extend(["Зміна", "Ітер. Σ", "Обчисл. Σ", "Час Σ"])
+        else:
+            headers.extend(["Зміна", "Ітер.", "Обчисл.", "Час"])
+        cost_start_col = len(headers) - 3
+
+        table = QTableWidget(len(series.runs), len(headers), host)
+        table.setHorizontalHeaderLabels(headers)
+        self._align_table_headers(table, left_cols=(0,))
+        if has_nd:
+            nd_hdr = table.horizontalHeaderItem(2)
+            if nd_hdr is not None:
+                nd_hdr.setToolTip("Енергія без пасивних приводів, Дж")
+        if series.warm_start:
+            ws_tip = "Накопичене значення з урахуванням усіх попередніх кроків Warm Start"
+            for c_i in range(cost_start_col, len(headers)):
+                hdr_item = table.horizontalHeaderItem(c_i)
+                if hdr_item is not None:
+                    hdr_item.setToolTip(ws_tip)
+        self._style_summary_table(table, compact=has_nd)
+
+        row_h = 44 if series.warm_start else 34
         v_hdr = table.verticalHeader()
         if v_hdr is not None:
             v_hdr.setVisible(False)
-            v_hdr.setDefaultSectionSize(34)
-            v_hdr.setMinimumSectionSize(34)
+            v_hdr.setDefaultSectionSize(row_h)
+            v_hdr.setMinimumSectionSize(row_h)
+            
         h_hdr = table.horizontalHeader()
         if h_hdr is not None:
             h_hdr.setFixedHeight(34)
@@ -1120,93 +2058,427 @@ class ResearchPage(QWidget):
 
         for row_i, run in enumerate(series.runs):
             res = run.result
-            n_label = f"n = {run.n_harmonics}" + (" ★" if row_i == best_idx else "")
+            suffix = ""
+            if row_i == best_idx:
+                suffix = " ★"
+            elif row_i == plateau_idx:
+                suffix = " ◆"
+            n_label = f"n = {run.n_harmonics}{suffix}"
             vals = [n_label, _fmt_num(res.optimal_energy, 2)]
             if has_nd and run.active_only_result is not None:
                 vals.append(_fmt_num(run.active_only_result.optimal_energy, 2))
+            
             vals.extend(
                 [
                     _fmt_change_pct(base_e, res.optimal_energy),
-                    _fmt_int(res.iterations),
-                    _fmt_int(res.func_evals),
-                    _fmt_duration(res.elapsed_time),
+                    _fmt_int(eff_iters[row_i]),
+                    _fmt_int(eff_evals[row_i]),
+                    _fmt_duration(eff_times[row_i]),
                 ]
+            )
+            step_deltas = (
+                f"(+{_fmt_int(res.iterations)})",
+                f"(+{_fmt_int(res.func_evals)})",
+                f"(+{_fmt_duration(res.elapsed_time)})",
+            )
+            step_tips = (
+                f"Накопичено до n = {run.n_harmonics}: {_fmt_int(eff_iters[row_i])} · "
+                f"власне крок n = {run.n_harmonics}: {_fmt_int(res.iterations)}",
+                f"Накопичено до n = {run.n_harmonics}: {_fmt_int(eff_evals[row_i])} · "
+                f"власне крок n = {run.n_harmonics}: {_fmt_int(res.func_evals)}",
+                f"Накопичено до n = {run.n_harmonics}: {_fmt_duration(eff_times[row_i])} · "
+                f"власне крок n = {run.n_harmonics}: {_fmt_duration(res.elapsed_time)}",
             )
             for col_i, text in enumerate(vals):
                 item = QTableWidgetItem(text)
                 align = Qt.AlignmentFlag.AlignLeft if col_i == 0 else Qt.AlignmentFlag.AlignRight
                 item.setTextAlignment(align | Qt.AlignmentFlag.AlignVCenter)
+                if series.warm_start and row_i > 0 and col_i >= cost_start_col:
+                    delta_idx = col_i - cost_start_col
+                    item.setData(Qt.ItemDataRole.UserRole, step_deltas[delta_idx])
+                    item.setToolTip(step_tips[delta_idx])
+                elif row_i == plateau_idx:
+                    item.setToolTip(plateau_tip)
+                    if col_i == 0:
+                        item.setForeground(QBrush(QColor("#9A5B13")))
+                elif row_i == best_idx and col_i == 0:
+                    item.setToolTip("Найменше n із мінімальною енергією в серії")
                 table.setItem(row_i, col_i, item)
 
         header_h = h_hdr.height() if h_hdr is not None else 34
         rows_h = sum(table.rowHeight(r) for r in range(table.rowCount()))
-        table.setFixedHeight(min(300, header_h + rows_h + table.frameWidth() * 2))
-        table.selectRow(self._selected_row)
-        table.cellClicked.connect(self._on_table_row_clicked)
-        table.cellDoubleClicked.connect(self._on_table_row_double_clicked)
+        table.setFixedHeight(header_h + rows_h + 2)
+        table.selectRow(self._selected_series_row)
+        table.cellClicked.connect(self._on_series_row_clicked)
+        table.cellDoubleClicked.connect(self._on_series_row_double_clicked)
         lay.addWidget(table)
 
-        action_row = QHBoxLayout()
-        action_row.setContentsMargins(2, 0, 0, 2)
-        action_row.setSpacing(10)
+        cur_n = series.runs[self._selected_series_row].n_harmonics
+        lay.addLayout(self._build_action_row(host, f"n = {cur_n}", self._open_selected_series_in_calculation))
+        lay.addStretch(1)
 
-        hint_lbl = QLabel("Двічі клікніть рядок для перегляду графіків і кінограм.", host)
-        hint_lbl.setObjectName("SubText")
-        hint_lbl.setWordWrap(True)
-        action_row.addWidget(hint_lbl, 1)
-
-        cur_n = series.runs[self._selected_row].n_harmonics
-        self._open_calc_btn = QPushButton(f'Відкрити n = {cur_n} у "Розрахунку"', host)
-        self._open_calc_btn.setObjectName("OutlineTealButton")
-        self._open_calc_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._open_calc_btn.setFixedHeight(32)
-        self._open_calc_btn.setStyleSheet("font-size: 12.5px; padding: 0 12px;")
-        self._open_calc_btn.clicked.connect(self._open_selected_in_calculation)
-        action_row.addWidget(self._open_calc_btn)
-        lay.addLayout(action_row)
-
+        # Вкладка "Графіки"
         stem = self._default_series_stem(series)
         fn_e, fig_e = build_series_n_figure(series)
-        self._series_plot_card = PlotCard(
+        card_e = PlotCard(
             title="Залежність витрат енергії E*(n)",
             figure=fig_e,
             assets_dir=self.assets_dir,
             default_filename=f"{stem}_{fn_e}",
             emphasized=True,
-            parent=host,
+            parent=self._plots_container,
         )
-        lay.addWidget(self._series_plot_card)
-        lay.addStretch(1)
+        self._active_plot_cards.append(card_e)
+        self._plots_layout.addWidget(card_e)
 
-    def _on_table_row_clicked(self, row: int, _col: int) -> None:
+        fn_cost, fig_cost = build_series_n_cost_figure(series)
+        card_cost = PlotCard(
+            title="Обчислювальні витрати від n (накопичені)" if series.warm_start else "Обчислювальні витрати від n",
+            figure=fig_cost,
+            assets_dir=self.assets_dir,
+            default_filename=f"{stem}_{fn_cost}",
+            emphasized=False,
+            parent=self._plots_container,
+        )
+        self._active_plot_cards.append(card_cost)
+        self._plots_layout.addWidget(card_cost)
+        self._plots_layout.addStretch(1)
+
+    def _on_series_row_clicked(self, row: int, _col: int) -> None:
         if self._last_series is None or not (0 <= row < len(self._last_series.runs)):
             return
-        self._selected_row = row
-        if self._open_calc_btn is not None:
+        self._selected_series_row = row
+        if self._selected_hint_lbl is not None:
             n_val = self._last_series.runs[row].n_harmonics
-            self._open_calc_btn.setText(f"Відкрити n = {n_val} у \"Розрахунку\"")
+            self._selected_hint_lbl.setText(
+                f"Обрано: <b>n = {n_val}</b>. Двічі клікніть рядок для детального перегляду."
+            )
 
-    def _on_table_row_double_clicked(self, row: int, _col: int) -> None:
-        self._on_table_row_clicked(row, _col)
-        self._open_selected_in_calculation()
+    def _build_compare_details_section(
+        self,
+        host: QWidget,
+        cmp_payload: MethodsComparePayload,
+        best_idx: int,
+    ) -> QWidget:
+        wrap = QWidget(host)
+        lay = QVBoxLayout(wrap)
+        lay.setContentsMargins(0, 6, 0, 0)
+        lay.setSpacing(10)
 
-    def _open_selected_in_calculation(self) -> None:
-        if self._last_series is None or not (0 <= self._selected_row < len(self._last_series.runs)):
+        best_e = cmp_payload.runs[best_idx].result.optimal_energy
+
+        det_title = QLabel("Збіжність і кроки методів", wrap)
+        det_title.setObjectName("SectionTitle")
+        lay.addWidget(det_title)
+
+        headers = ["Метод", "Статус", "Обч./ітер.", "Δ до кращого"]
+        det_table = QTableWidget(len(cmp_payload.runs), len(headers), wrap)
+        det_table.setHorizontalHeaderLabels(headers)
+        
+        self._align_table_headers(det_table, left_cols=(0, 1))
+        self._style_summary_table(det_table, compact=True, selectable=False)
+
+        v_hdr = det_table.verticalHeader()
+        if v_hdr is not None:
+            v_hdr.setVisible(False)
+            v_hdr.setDefaultSectionSize(34)
+            v_hdr.setMinimumSectionSize(34)
+        h_hdr = det_table.horizontalHeader()
+        if h_hdr is not None:
+            h_hdr.setFixedHeight(32)
+            for c_i in range(len(headers)):
+                mode = (
+                    QHeaderView.ResizeMode.Stretch
+                    if c_i in (1, 3)
+                    else QHeaderView.ResizeMode.ResizeToContents
+                )
+                h_hdr.setSectionResizeMode(c_i, mode)
+
+        for row_i, run in enumerate(cmp_payload.runs):
+            res = run.result
+            status_txt = "Зійшовся" if res.converged else "Ліміт max_iter"
+            evals_per_iter = (
+                f"{res.func_evals / res.iterations:.0f}"
+                if res.iterations > 0
+                else "—"
+            )
+            diff_e = res.optimal_energy - best_e
+            if row_i == best_idx or abs(diff_e) < 1e-6:
+                delta_txt = "лідер"
+            else:
+                pct = (diff_e / best_e * 100.0) if best_e > 1e-12 else 0.0
+                delta_txt = f"+{_fmt_num(diff_e, 2)} (+{pct:.1f}%)"
+
+            vals = [
+                _TABLE_METHOD_NAMES.get(run.options.method, run.method_name),
+                status_txt,
+                evals_per_iter,
+                delta_txt,
+            ]
+            for col_i, text in enumerate(vals):
+                item = QTableWidgetItem(text)
+                align = (
+                    Qt.AlignmentFlag.AlignLeft
+                    if col_i in (0, 1)
+                    else Qt.AlignmentFlag.AlignRight
+                )
+                item.setTextAlignment(align | Qt.AlignmentFlag.AlignVCenter)
+                if col_i == 1:
+                    item.setForeground(
+                        QColor(TEAL["links"] if res.converged else "#D95D2E")
+                    )
+                elif col_i == 3 and delta_txt == "лідер":
+                    item.setForeground(QColor(TEAL["links"]))
+                det_table.setItem(row_i, col_i, item)
+
+        header_h = h_hdr.height() if h_hdr is not None else 32
+        rows_h = sum(det_table.rowHeight(r) for r in range(det_table.rowCount()))
+        det_table.setFixedHeight(header_h + rows_h + 2)
+        lay.addWidget(det_table)
+
+        # Якщо увімкнені пасивні приводи — показуємо, які (c, θ, k) знайшов кожен метод
+        has_d1 = cmp_payload.setup.drive_1 is not None
+        has_d2 = cmp_payload.setup.drive_2 is not None
+        if has_d1 or has_d2:
+            drv_title = QLabel("Знайдені параметри пасивних приводів", wrap)
+            drv_title.setObjectName("SectionTitle")
+            lay.addWidget(drv_title)
+
+            a_sym = angle_symbol(self._angle_unit)
+            drv_headers = ["Метод"]
+            if has_d1:
+                drv_headers.extend(["c₁", f"θ₁ ({a_sym})", "k₁"])
+            if has_d2:
+                drv_headers.extend(["c₂", f"θ₂ ({a_sym})", "k₂"])
+
+            drv_table = QTableWidget(len(cmp_payload.runs), len(drv_headers), wrap)
+            drv_table.setHorizontalHeaderLabels(drv_headers)
+            
+            self._align_table_headers(drv_table, left_cols=(0,))
+            self._style_summary_table(drv_table, compact=True, selectable=False)
+
+            dv_hdr = drv_table.verticalHeader()
+            if dv_hdr is not None:
+                dv_hdr.setVisible(False)
+                dv_hdr.setDefaultSectionSize(34)
+                dv_hdr.setMinimumSectionSize(34)
+            dh_hdr = drv_table.horizontalHeader()
+            if dh_hdr is not None:
+                dh_hdr.setFixedHeight(32)
+                for c_i in range(len(drv_headers)):
+                    mode = (
+                        QHeaderView.ResizeMode.ResizeToContents
+                        if c_i == 0
+                        else QHeaderView.ResizeMode.Stretch
+                    )
+                    dh_hdr.setSectionResizeMode(c_i, mode)
+
+            for row_i, run in enumerate(cmp_payload.runs):
+                d1, d2 = run.result.drive_1, run.result.drive_2
+                row_vals = [_TABLE_METHOD_NAMES.get(run.options.method, run.method_name)]
+                if has_d1:
+                    row_vals.extend(
+                        [
+                            _fmt_num(d1.c, 2),
+                            format_angle_value(d1.theta, self._angle_unit, decimals_deg=1, decimals_rad=2),
+                            _fmt_num(d1.k, 2),
+                        ]
+                    )
+                if has_d2:
+                    row_vals.extend(
+                        [
+                            _fmt_num(d2.c, 2),
+                            format_angle_value(d2.theta, self._angle_unit, decimals_deg=1, decimals_rad=2),
+                            _fmt_num(d2.k, 2),
+                        ]
+                    )
+                for col_i, text in enumerate(row_vals):
+                    item = QTableWidgetItem(text)
+                    align = (
+                        Qt.AlignmentFlag.AlignLeft
+                        if col_i == 0
+                        else Qt.AlignmentFlag.AlignRight
+                    )
+                    item.setTextAlignment(align | Qt.AlignmentFlag.AlignVCenter)
+                    drv_table.setItem(row_i, col_i, item)
+
+            d_hh = dh_hdr.height() if dh_hdr is not None else 32
+            d_rh = sum(drv_table.rowHeight(r) for r in range(drv_table.rowCount()))
+            drv_table.setFixedHeight(d_hh + d_rh + 2)
+            lay.addWidget(drv_table)
+
+        return wrap
+    
+    def _render_compare_views(self, cmp_payload: MethodsComparePayload) -> None:
+        host = self._results_container
+        lay = self._results_layout
+
+        title = QLabel("Порівняння методів оптимізації", host)
+        title.setObjectName("PageTitle")
+        title.setWordWrap(True)
+        lay.addWidget(title)
+
+        best_idx = min(
+            range(len(cmp_payload.runs)), key=lambda i: cmp_payload.runs[i].result.optimal_energy
+        )
+        best_run = cmp_payload.runs[best_idx]
+        base_e = cmp_payload.baseline.optimal_energy
+        best_e = best_run.result.optimal_energy
+
+        lay.addWidget(self._build_metric_header(host, base_e, best_e, best_run.method_name))
+
+        mode_names = {"cycle": "Повний цикл", "phase1": "Лише фаза 1", "phase2": "Лише фаза 2"}
+        line1 = [
+            cmp_payload.manipulator_record.name,
+            mode_names.get(cmp_payload.setup.mode, cmp_payload.setup.mode),
+        ]
+        if cmp_payload.setup.get_g() == 0:
+            line1.append("горизонтальна (g = 0)")
+
+        line2 = [
+            f"n = {cmp_payload.n_harmonics}",
+            "Warm Start (1 → n)" if cmp_payload.warm_start else "старт із нуля (z̃ = 0)",
+        ]
+        if cmp_payload.options.restarts > 0:
+            seed_s = f", seed={cmp_payload.options.seed}" if cmp_payload.options.seed is not None else ""
+            line2.append(f"мультистарт +{cmp_payload.options.restarts}{seed_s}")
+        line2.append(f"разом {_fmt_duration(cmp_payload.total_elapsed_time)}")
+
+        meta = QLabel(" · ".join(line1) + "\n" + " · ".join(line2), host)
+        meta.setObjectName("SubText")
+        meta.setWordWrap(True)
+        lay.addWidget(meta)
+
+        headers = ["Метод", "E*, Дж", "Зміна", "Ітер.", "Обчисл.", "Час"]
+        table = QTableWidget(len(cmp_payload.runs), len(headers), host)
+        table.setHorizontalHeaderLabels(headers)
+        self._align_table_headers(table, left_cols=(0,))
+        self._style_summary_table(table, compact=True)
+
+        v_hdr = table.verticalHeader()
+        if v_hdr is not None:
+            v_hdr.setVisible(False)
+            v_hdr.setDefaultSectionSize(36)
+            v_hdr.setMinimumSectionSize(36)
+        h_hdr = table.horizontalHeader()
+        if h_hdr is not None:
+            h_hdr.setFixedHeight(34)
+            for c_i in range(len(headers)):
+                mode = (
+                    QHeaderView.ResizeMode.Stretch
+                    if c_i in (1, 4)
+                    else QHeaderView.ResizeMode.ResizeToContents
+                )
+                h_hdr.setSectionResizeMode(c_i, mode)
+
+        for row_i, run in enumerate(cmp_payload.runs):
+            res = run.result
+            m_short = _TABLE_METHOD_NAMES.get(run.options.method, run.method_name)
+            m_label = m_short + (" ★" if row_i == best_idx else "")
+            iter_txt = _fmt_int(res.iterations) + ("" if res.converged else "*")
+            vals = [
+                m_label,
+                _fmt_num(res.optimal_energy, 2),
+                _fmt_change_pct(base_e, res.optimal_energy),
+                iter_txt,
+                _fmt_int(res.func_evals),
+                _fmt_duration(res.elapsed_time),
+            ]
+            for col_i, text in enumerate(vals):
+                item = QTableWidgetItem(text)
+                align = Qt.AlignmentFlag.AlignLeft if col_i == 0 else Qt.AlignmentFlag.AlignRight
+                item.setTextAlignment(align | Qt.AlignmentFlag.AlignVCenter)
+                if col_i == 3 and not res.converged:
+                    item.setToolTip("Досягнуто ліміт ітерацій (max_iter)")
+                table.setItem(row_i, col_i, item)
+
+        header_h = h_hdr.height() if h_hdr is not None else 34
+        rows_h = sum(table.rowHeight(r) for r in range(table.rowCount()))
+        table.setFixedHeight(header_h + rows_h + 2)
+        table.selectRow(self._selected_compare_row)
+        table.cellClicked.connect(self._on_compare_row_clicked)
+        table.cellDoubleClicked.connect(self._on_compare_row_double_clicked)
+        lay.addWidget(table)
+
+        cur_run = cmp_payload.runs[self._selected_compare_row]
+        lay.addLayout(
+            self._build_action_row(host, cur_run.method_name, self._open_selected_compare_in_calculation)
+        )
+        lay.addWidget(self._build_compare_details_section(host, cmp_payload, best_idx))
+        lay.addStretch(1)
+
+        # Вкладка "Графіки"
+        stem = self._default_compare_stem(cmp_payload)
+        fn_c, fig_c = build_methods_compare_figure(cmp_payload)
+        card_c = PlotCard(
+            title="Порівняння витрат енергії за методами",
+            figure=fig_c,
+            assets_dir=self.assets_dir,
+            default_filename=f"{stem}_{fn_c}",
+            emphasized=True,
+            parent=self._plots_container,
+        )
+        self._active_plot_cards.append(card_c)
+        self._plots_layout.addWidget(card_c)
+
+        fn_cost, fig_cost = build_methods_cost_figure(cmp_payload)
+        card_cost = PlotCard(
+            title="Обчислювальні витрати методів",
+            figure=fig_cost,
+            assets_dir=self.assets_dir,
+            default_filename=f"{stem}_{fn_cost}",
+            emphasized=False,
+            parent=self._plots_container,
+        )
+        self._active_plot_cards.append(card_cost)
+        self._plots_layout.addWidget(card_cost)
+        self._plots_layout.addStretch(1)
+
+    def _on_compare_row_clicked(self, row: int, _col: int) -> None:
+        if self._last_compare is None or not (0 <= row < len(self._last_compare.runs)):
             return
-        payload = self._last_series.runs[self._selected_row]
-        self.openInCalculationRequested.emit(payload)
+        self._selected_compare_row = row
+        if self._selected_hint_lbl is not None:
+            run = self._last_compare.runs[row]
+            self._selected_hint_lbl.setText(
+                f"Обрано: <b>{run.method_name}</b>. Двічі клікніть рядок для детального перегляду."
+            )
+            
+    def _on_series_row_double_clicked(self, row: int, _col: int) -> None:
+        self._on_series_row_clicked(row, _col)
+        self._open_selected_series_in_calculation()
+
+    def _open_selected_series_in_calculation(self) -> None:
+        if self._last_series is None or not (0 <= self._selected_series_row < len(self._last_series.runs)):
+            return
+        self.openInCalculationRequested.emit(self._last_series.runs[self._selected_series_row])
+
+    def _on_compare_row_double_clicked(self, row: int, _col: int) -> None:
+        self._on_compare_row_clicked(row, _col)
+        self._open_selected_compare_in_calculation()
+
+    def _open_selected_compare_in_calculation(self) -> None:
+        if self._last_compare is None or not (0 <= self._selected_compare_row < len(self._last_compare.runs)):
+            return
+        self.openInCalculationRequested.emit(self._last_compare.runs[self._selected_compare_row])
 
     # ------------------------------------------------------------------
-    # Експорт результатів серії
+    # Експорт результатів дослідження
     # ------------------------------------------------------------------
     def _default_series_stem(self, series: SeriesNRunPayload) -> str:
         raw_name = series.manipulator_record.name.strip() or "manipulator"
         safe = re.sub(r"[^\w\-]+", "_", raw_name, flags=re.UNICODE).strip("_")
         return f"{safe}_{series.setup.mode}_n{series.n_values[0]}-{series.n_values[-1]}"
 
+    def _default_compare_stem(self, cmp_payload: MethodsComparePayload) -> str:
+        raw_name = cmp_payload.manipulator_record.name.strip() or "manipulator"
+        safe = re.sub(r"[^\w\-]+", "_", raw_name, flags=re.UNICODE).strip("_")
+        return f"{safe}_{cmp_payload.setup.mode}_n{cmp_payload.n_harmonics}_methods"
+
     def _on_export_clicked(self) -> None:
-        if self._last_series is None:
+        if not self._has_active_data():
             return
+
         menu = QMenu(self)
         menu.setObjectName("ExportMenu")
         menu.setWindowFlags(
@@ -1216,18 +2488,26 @@ class ResearchPage(QWidget):
         )
         menu.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
 
-        act_txt = menu.addAction("Зберегти зведення серії n (.txt)")
-        act_csv = menu.addAction("Зберегти таблицю серії n (.csv)")
-        if act_txt is not None:
-            act_txt.triggered.connect(self._export_series_txt)
-        if act_csv is not None:
-            act_csv.triggered.connect(self._export_series_csv)
+        if self._active_mode == "series_n":
+            act_txt = menu.addAction("Зберегти зведення серії n (.txt)")
+            act_csv = menu.addAction("Зберегти таблицю серії n (.csv)")
+            if act_txt is not None:
+                act_txt.triggered.connect(self._export_series_txt)
+            if act_csv is not None:
+                act_csv.triggered.connect(self._export_series_csv)
+        else:
+            act_txt = menu.addAction("Зберегти звіт порівняння методів (.txt)")
+            act_csv = menu.addAction("Зберегти таблицю порівняння (.csv)")
+            if act_txt is not None:
+                act_txt.triggered.connect(self._export_compare_txt)
+            if act_csv is not None:
+                act_csv.triggered.connect(self._export_compare_csv)
 
         menu.adjustSize()
         menu_w = menu.sizeHint().width()
         bottom_right = self._export_btn.mapToGlobal(self._export_btn.rect().bottomRight())
         menu.exec(QPoint(bottom_right.x() - menu_w, bottom_right.y() + 6))
-
+        
     def _export_series_txt(self) -> None:
         if self._last_series is None:
             return
@@ -1257,6 +2537,38 @@ class ResearchPage(QWidget):
         try:
             export_series_n_csv(self._last_series, filepath, angle_unit=self._angle_unit)
             self.toastRequested.emit("Таблицю серії збережено", Path(filepath).name)
+        except Exception as exc:
+            self._show_error(f"Помилка збереження CSV: {exc}")
+
+    def _export_compare_txt(self) -> None:
+        if self._last_compare is None:
+            return
+        default_name = f"{self._default_compare_stem(self._last_compare)}_summary.txt"
+        path_str, _ = QFileDialog.getSaveFileName(
+            self, "Зберегти звіт порівняння методів", default_name, "Текстові файли (*.txt)"
+        )
+        if not path_str:
+            return
+        try:
+            export_methods_compare_txt(Path(path_str), self._last_compare, angle_unit=self._angle_unit)
+            self.toastRequested.emit("Звіт порівняння збережено", Path(path_str).name)
+        except Exception as exc:
+            self._show_error(f"Помилка збереження TXT: {exc}")
+
+    def _export_compare_csv(self) -> None:
+        if self._last_compare is None:
+            return
+        default_name = f"{self._default_compare_stem(self._last_compare)}_summary.csv"
+        filepath, _ = QFileDialog.getSaveFileName(
+            self, "Зберегти таблицю порівняння у CSV", default_name, "CSV файли (*.csv)"
+        )
+        if not filepath:
+            return
+        if not filepath.lower().endswith(".csv"):
+            filepath += ".csv"
+        try:
+            export_methods_compare_csv(self._last_compare, Path(filepath), angle_unit=self._angle_unit)
+            self.toastRequested.emit("Таблицю порівняння збережено", Path(filepath).name)
         except Exception as exc:
             self._show_error(f"Помилка збереження CSV: {exc}")
             

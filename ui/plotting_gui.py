@@ -6,13 +6,14 @@ from typing import Optional
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 from matplotlib.artist import Artist
+from matplotlib.ticker import FuncFormatter
 import numpy as np
 
 from dynamics import ReducedCoefficients, active_torques, drive_torques
 from kinematics import compute_link_kinematics
 from models import ExperimentResult, ExperimentSetup, ManipulatorParams, PhaseHarmonics, PhaseSpec
 from ui.tokens import TEAL
-from ui.worker import OptimizationRunPayload, SeriesNRunPayload
+from ui.worker import MethodsComparePayload, OptimizationRunPayload, SeriesNRunPayload
 from ui.angle_units import ANGLE_DEG, ANGLE_RAD, angle_symbol, normalize_angle_unit, velocity_symbol
 
 # Палітра графіків LinkLab
@@ -795,9 +796,17 @@ def _build_phase_kinogram_figure(
 ) -> Figure:
     """Вертикальна стопка кінограм для однієї фази зі спільною легендою ззовні зверху."""
     n_plots = 3 if harm_no_drives is not None else 2
-    fig = Figure(figsize=(5.6, 0.72 + 3.25 * n_plots), dpi=100, facecolor="#FFFFFF", layout="constrained")
+    is_horiz = setup.get_g() == 0
+    extra_h = 0.24 if is_horiz else 0.0
+    fig = Figure(figsize=(5.6, 0.72 + extra_h + 3.25 * n_plots), dpi=100, facecolor="#FFFFFF", layout="constrained")
+    if is_horiz:
+        fig.suptitle(
+            "Горизонтальна площина (вид зверху, g = 0)",
+            fontsize=9.5,
+            fontweight="semibold",
+            color=TEAL["links"],
+        )
     gs = fig.add_gridspec(n_plots + 1, 1, height_ratios=[0.20, *([1.0] * n_plots)])
-
     ax_leg = fig.add_subplot(gs[0])
     axes_list: list[Axes] = []
 
@@ -884,9 +893,92 @@ def build_kinogram_figures(
             harm_no_drives=harm_nd,
             e_no_drives=e_nd,
         )
-        cards.append((f"Кінограма: {p_label}", fname, fig))
+        plane_suffix = " · вид зверху (g = 0)" if setup.get_g() == 0 else ""
+        cards.append((f"Кінограма: {p_label}{plane_suffix}", fname, fig))
 
     return cards
+
+def find_series_n_best_index(
+    series: SeriesNRunPayload,
+    decimals: int = 2,
+) -> int:
+    """Повертає індекс найкращого n: при рівній енергії до `decimals` знаків
+    після коми обирає найменше n (менша розмірність за тієї ж точності)."""
+    return min(
+        range(len(series.runs)),
+        key=lambda i: (
+            round(float(series.runs[i].result.optimal_energy), decimals),
+            series.runs[i].n_harmonics,
+        ),
+    )
+
+
+def series_n_effective_costs(
+    series: SeriesNRunPayload,
+) -> tuple[list[int], list[int], list[float]]:
+    """Повертає списки (ітерації, обчислення, час) для серії за n.
+    При Warm Start значення накопичуються (сума поточного і всіх попередніх кроків)."""
+    iters: list[int] = []
+    evals: list[int] = []
+    times: list[float] = []
+    acc_it = 0
+    acc_ev = 0
+    acc_tm = 0.0
+    for run in series.runs:
+        res = run.result
+        if series.warm_start:
+            acc_it += int(res.iterations)
+            acc_ev += int(res.func_evals)
+            acc_tm += float(res.elapsed_time)
+            iters.append(acc_it)
+            evals.append(acc_ev)
+            times.append(acc_tm)
+        else:
+            iters.append(int(res.iterations))
+            evals.append(int(res.func_evals))
+            times.append(float(res.elapsed_time))
+    return iters, evals, times
+
+
+def find_series_n_plateau_index(
+    series: SeriesNRunPayload,
+    frac_gain: float = 0.985,
+    max_rel_gap: float = 0.03,
+) -> Optional[int]:
+    """Повертає індекс найменшого n < n_best, на якому вже досягнуто >= 98.5% загального зниження
+    енергії і різниця з найкращим E_min не перевищує 3% (точка насичення / плато)."""
+    if len(series.runs) < 3:
+        return None
+    energies = [float(r.result.optimal_energy) for r in series.runs]
+    best_idx = find_series_n_best_index(series)
+    best_e = energies[best_idx]
+    e_base = float(series.baseline.optimal_energy)
+    total_gain = e_base - best_e
+    if total_gain <= 1e-9 or best_idx == 0:
+        return None
+    for i in range(best_idx):
+        achieved = (e_base - energies[i]) / total_gain
+        rel_gap = (energies[i] - best_e) / max(abs(best_e), 1e-9)
+        if achieved >= frac_gain and rel_gap <= max_rel_gap:
+            return i
+    return None
+
+
+def _fmt_k_ticks(val: float, _pos: int) -> str:
+    if abs(val) >= 1000.0:
+        return f"{val / 1000.0:g}k"
+    return f"{val:g}"
+
+
+def _fmt_int_space(value: float) -> str:
+    return f"{int(round(value)):,}".replace(",", "\u00a0")
+
+
+def _fmt_time_short(seconds: float) -> str:
+    if seconds < 60.0:
+        return f"{seconds:.1f} с" if seconds < 10.0 else f"{int(round(seconds))} с"
+    mins, secs = divmod(int(round(seconds)), 60)
+    return f"{mins} хв {secs} с"
 
 
 def build_series_n_figure(
@@ -907,6 +999,7 @@ def build_series_n_figure(
     e_after = [float(r.result.optimal_energy) for r in series.runs]
     e_base = float(series.baseline.optimal_energy)
     has_no_drives = all(r.active_only_result is not None for r in series.runs)
+    plateau_idx = find_series_n_plateau_index(series)
 
     _style_cli_axis(ax, "Кількість гармонік n", "Витрати енергії E, Дж", "Залежність витрат енергії від n")
 
@@ -949,6 +1042,23 @@ def build_series_n_figure(
         zorder=4,
     )
 
+    if plateau_idx is not None:
+        n_plat = n_vals[plateau_idx]
+        e_plat = e_after[plateau_idx]
+        ax.axvline(n_plat, color=COLOR_VELOCITY, linestyle=":", linewidth=1.4, zorder=2)
+        ax.plot(
+            [n_plat],
+            [e_plat],
+            linestyle="None",
+            marker="D",
+            markersize=7.0,
+            color=COLOR_VELOCITY,
+            markeredgecolor="#FFFFFF",
+            markeredgewidth=1.0,
+            label=f"Насичення (n = {n_plat})",
+            zorder=5,
+        )
+
     y_min = min(all_y)
     y_max = max(all_y)
     min_span = max(0.05 * e_base, 1.0)
@@ -958,18 +1068,20 @@ def build_series_n_figure(
         ax.set_ylim(max(0.0, mid - 0.5 * span), mid + 0.5 * span)
     else:
         ax.set_ylim(max(0.0, y_min - 0.16 * span), y_max + 0.14 * span)
-        
+
     x_span = max(1, n_vals[-1] - n_vals[0])
     x_pad = max(0.45, 0.09 * x_span)
     ax.set_xlim(n_vals[0] - x_pad, n_vals[-1] + x_pad)
     ax.set_xticks(n_vals)
 
-    best_i = min(range(len(e_after)), key=lambda i: e_after[i])
+    best_i = find_series_n_best_index(series)
     if len(n_vals) <= 8:
         labeled_idx = set(range(len(n_vals)))
     else:
         step = 2 if len(n_vals) <= 14 else 3
         priority = {0, len(n_vals) - 1, best_i}
+        if plateau_idx is not None:
+            priority.add(plateau_idx)
         labeled_idx = set(priority)
         for idx in range(0, len(n_vals), step):
             if all(abs(idx - p) >= step for p in priority):
@@ -982,6 +1094,7 @@ def build_series_n_figure(
             dy = -14 if yv <= e_base else 9
         else:
             dy = 11 if (idx % 2 == 1 and yv < e_base - 0.12 * span) else -14
+        is_plat = idx == plateau_idx
         ax.annotate(
             f"{yv:.2f}",
             (xv, yv),
@@ -991,9 +1104,201 @@ def build_series_n_figure(
             va="center",
             fontsize=7.6 if len(n_vals) > 8 else 8.0,
             fontweight="bold",
-            color=TEAL["links"],
+            color=COLOR_VELOCITY if is_plat else TEAL["links"],
             zorder=6,
         )
 
     _place_top_legend(ax_leg, [ax], ncol=2)
     return "energy_vs_n.png", fig
+
+
+def build_series_n_cost_figure(
+    series: SeriesNRunPayload,
+    fig: Optional[Figure] = None,
+) -> tuple[str, Figure]:
+    """Будує парний графік обчислювальних витрат (обчислення функції та час) залежно від n."""
+    if fig is None:
+        fig = Figure(figsize=(5.6, 3.15), dpi=100, facecolor="#FFFFFF", layout="constrained")
+    else:
+        fig.clear()
+
+    axes = fig.subplots(1, 2)
+    
+    n_vals = [r.n_harmonics for r in series.runs]
+    _iters, evals, times = series_n_effective_costs(series)
+    plateau_idx = find_series_n_plateau_index(series)
+    n_plat = n_vals[plateau_idx] if plateau_idx is not None else None
+    xticks = n_vals if len(n_vals) <= 8 else n_vals[::2]
+    ws = series.warm_start
+
+    for idx_p, (ax, vals, ylabel, title) in enumerate(
+        (
+            (
+                axes[0],
+                evals,
+                "Обчислень (Σ)" if ws else "Обчислень функції",
+                "Обчислення від n (Σ)" if ws else "Обчислення від n",
+            ),
+            (
+                axes[1],
+                times,
+                "Час (Σ), с" if ws else "Час, с",
+                "Час виконання від n (Σ)" if ws else "Час виконання від n",
+            ),
+        )
+    ):
+        _style_cli_axis(ax, "Кількість гармонік n", ylabel, title)
+        if idx_p == 0:
+            ax.yaxis.set_major_formatter(FuncFormatter(_fmt_k_ticks))
+        if n_plat is not None:
+            ax.axvline(n_plat, color=COLOR_VELOCITY, linestyle=":", linewidth=1.3, zorder=2)
+        ax.plot(
+            n_vals,
+            vals,
+            color=TEAL["links"],
+            linewidth=2.0,
+            marker="o",
+            markersize=5.0,
+            markerfacecolor="#FFFFFF",
+            markeredgewidth=1.8,
+            zorder=4,
+        )
+        vmax = max(vals) if vals else 1.0
+        ax.set_ylim(0.0, vmax * 1.18 if vmax > 0 else 1.0)
+        ax.set_xticks(xticks)
+
+    return "cost_vs_n.png", fig
+
+
+def build_methods_compare_figure(
+    cmp_payload: MethodsComparePayload,
+    fig: Optional[Figure] = None,
+) -> tuple[str, Figure]:
+    """Будує порівняльну стовпчикову діаграму енергії E* для обраних методів оптимізації."""
+    if fig is None:
+        fig = Figure(figsize=(5.6, 3.55), dpi=100, facecolor="#FFFFFF", layout="constrained")
+    else:
+        fig.clear()
+
+    gs = fig.add_gridspec(2, 1, height_ratios=[0.20, 1.0])
+    ax_leg = fig.add_subplot(gs[0])
+    ax = fig.add_subplot(gs[1])
+
+    genitive_names = {
+        "rosenbrock": "Розенброка",
+        "hooke_jeeves": "Хука-Дживса",
+        "powell": "Пауелла",
+    }
+    labels = [genitive_names.get(r.options.method, r.method_name) for r in cmp_payload.runs]
+    energies = [float(r.result.optimal_energy) for r in cmp_payload.runs]
+    e_base = float(cmp_payload.baseline.optimal_energy)
+
+    best_i = min(range(len(energies)), key=lambda i: energies[i])
+    x_pos = np.arange(len(labels))
+    bar_colors = [TEAL["links"] if i == best_i else "#86CDC3" for i in range(len(labels))]
+
+    _style_cli_axis(
+        ax,
+        "Метод",
+        "Витрати енергії E*, Дж",
+        f"Порівняння методів (n = {cmp_payload.n_harmonics})",
+    )
+
+    ax.axhline(
+        e_base,
+        color=COLOR_TORQUE_BEFORE,
+        linestyle="--",
+        linewidth=1.5,
+        label=f"До оптимізації ({e_base:.2f} Дж)",
+        zorder=2,
+    )
+
+    bars = ax.bar(
+        x_pos,
+        energies,
+        width=0.48,
+        color=bar_colors,
+        edgecolor="#006A60",
+        linewidth=0.9,
+        zorder=3,
+        label="Після оптимізації E*",
+    )
+
+    y_max = max(max(energies), e_base)
+    ax.set_ylim(0.0, y_max * 1.18 if y_max > 0 else 1.0)
+    ax.set_xticks(x_pos)
+    ax.set_xticklabels(labels, fontsize=9.0, fontweight="semibold")
+
+    for i, (bar, val) in enumerate(zip(bars, energies)):
+        pct = ((val - e_base) / e_base * 100.0) if e_base > 1e-12 else 0.0
+        sign = "\u2212" if pct < 0 else ("+" if pct > 0 else "")
+        lbl_txt = f"{val:.2f} Дж\n({sign}{abs(pct):.0f}%)"
+        ax.annotate(
+            lbl_txt,
+            (bar.get_x() + bar.get_width() / 2.0, val),
+            xytext=(0, 6),
+            textcoords="offset points",
+            ha="center",
+            va="bottom",
+            fontsize=8.0,
+            fontweight="bold" if i == best_i else "normal",
+            color=TEAL["links"] if i == best_i else "#333640",
+            zorder=5,
+        )
+
+    _place_top_legend(ax_leg, [ax], ncol=2)
+    return "methods_compare.png", fig
+
+
+def build_methods_cost_figure(
+    cmp_payload: MethodsComparePayload,
+    fig: Optional[Figure] = None,
+) -> tuple[str, Figure]:
+    """Будує парну діаграму обчислювальних витрат (обчислення функції та час) для обраних методів."""
+    if fig is None:
+        fig = Figure(figsize=(5.6, 3.25), dpi=100, facecolor="#FFFFFF", layout="constrained")
+    else:
+        fig.clear()
+
+    axes = fig.subplots(1, 2)
+    compact_names = {
+        "rosenbrock": "Розенброка",
+        "hooke_jeeves": "Хука-\nДживса",
+        "powell": "Пауелла",
+    }
+    labels = [compact_names.get(r.options.method, r.method_name) for r in cmp_payload.runs]
+    evals = [int(r.result.func_evals) for r in cmp_payload.runs]
+    times = [float(r.result.elapsed_time) for r in cmp_payload.runs]
+    x_pos = np.arange(len(labels))
+
+    for idx_p, (ax, vals, ylabel, title, fmt_fn) in enumerate(
+        (
+            (axes[0], evals, "Обчислень функції", "Обчислення функції", _fmt_int_space),
+            (axes[1], times, "Час виконання, с", "Час оптимізації", _fmt_time_short),
+        )
+    ):
+        best_i = min(range(len(vals)), key=lambda i: vals[i])
+        colors = [TEAL["links"] if i == best_i else "#9CD8D0" for i in range(len(vals))]
+        _style_cli_axis(ax, "Метод", ylabel, title)
+        if idx_p == 0:
+            ax.yaxis.set_major_formatter(FuncFormatter(_fmt_k_ticks))
+        bars = ax.bar(x_pos, vals, width=0.50, color=colors, edgecolor="#006A60", linewidth=0.85, zorder=3)
+        vmax = max(vals) if vals else 1.0
+        ax.set_ylim(0.0, vmax * 1.22 if vmax > 0 else 1.0)
+        ax.set_xticks(x_pos)
+        ax.set_xticklabels(labels, fontsize=8.0, fontweight="semibold")
+        for i, (bar, v) in enumerate(zip(bars, vals)):
+            ax.annotate(
+                fmt_fn(v),
+                (bar.get_x() + bar.get_width() / 2.0, v),
+                xytext=(0, 5),
+                textcoords="offset points",
+                ha="center",
+                va="bottom",
+                fontsize=7.6,
+                fontweight="bold" if i == best_i else "normal",
+                color=TEAL["links"] if i == best_i else "#333640",
+                zorder=5,
+            )
+
+    return "methods_cost.png", fig

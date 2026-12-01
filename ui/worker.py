@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, replace
 import threading
+import copy
 import time
 import traceback
 from typing import Optional, Callable
@@ -422,4 +423,199 @@ class SeriesNWorker(QThread):
             self.failed.emit(str(exc))
         finally:
             self._options.on_progress = None
-            
+
+@dataclass
+class MethodsComparePayload:
+    """Результат порівняння кількох методів оптимізації на одній задачі."""
+
+    manipulator_record: ManipulatorRecord
+    setup: ExperimentSetup
+    n_harmonics: int
+    warm_start: bool
+    options: OptimizerOptions
+    baseline: ExperimentResult
+    runs: list[OptimizationRunPayload]
+    total_elapsed_time: float
+
+
+class MethodsCompareWorker(QThread):
+    """Запускає обрані методи оптимізації (Розенброк, Хук–Дживс, Пауелл) на одній задачі."""
+
+    completed = Signal(object)  # MethodsComparePayload
+    failed = Signal(str)
+    cancelled = Signal()
+    progress = Signal(str)
+
+    def __init__(
+        self,
+        manipulator_record: ManipulatorRecord,
+        setup: ExperimentSetup,
+        n_harmonics: int,
+        methods: list[tuple[str, str]],  # [(method_key, method_display_name), ...]
+        options: OptimizerOptions,
+        warm_start: bool = False,
+        parent: Optional[QObject] = None,
+    ):
+        super().__init__(parent)
+        self._manipulator_record = manipulator_record
+        self._setup = setup
+        self._n_harmonics = max(1, int(n_harmonics))
+        self._methods = list(methods)
+        
+        self._options = copy.copy(options)
+        self._warm_start = bool(warm_start)
+        self._stop_event = threading.Event()
+        self._yield_counter = 0
+        self._last_yield_ts = time.monotonic()
+        self._options.should_stop = self._check_stop
+
+    def request_stop(self) -> None:
+        self._stop_event.set()
+
+    def _check_stop(self) -> bool:
+        if self._stop_event.is_set():
+            return True
+        self._yield_counter += 1
+        if self._yield_counter >= 32:
+            self._yield_counter = 0
+            now = time.monotonic()
+            if now - self._last_yield_ts >= 0.035:
+                self._last_yield_ts = now
+                time.sleep(0.0015)
+        return self._stop_event.is_set()
+
+    def run(self) -> None:
+        t0 = time.perf_counter()
+
+        def make_progress_cb(stage_prefix: str):
+            best_e: list[Optional[float]] = [None]
+
+            def _cb(idx: int, total: int, energy: Optional[float]) -> None:
+                if total <= 1 or (energy is not None and idx >= total):
+                    return
+                if energy is not None:
+                    if best_e[0] is None or energy < best_e[0]:
+                        best_e[0] = energy
+                parts = [stage_prefix, f"старт {idx}/{total}"]
+                if best_e[0] is not None:
+                    parts.append(f"мін. енергія: {best_e[0]:.2f} Дж")
+                self.progress.emit(" · ".join(parts))
+
+            return _cb
+
+        try:
+            if self._stop_event.is_set():
+                self.cancelled.emit()
+                return
+
+            phases = self._setup.get_phases()
+            baseline = build_baseline_result(self._setup)
+            diag_before = compute_diagnostics(
+                self._setup.manipulator,
+                phases,
+                baseline,
+                g=self._setup.get_g(),
+                num_points=self._setup.num_points,
+            )
+
+            runs: list[OptimizationRunPayload] = []
+            total_m = len(self._methods)
+
+            for m_idx, (m_key, m_name) in enumerate(self._methods, start=1):
+                if self._stop_event.is_set():
+                    self.cancelled.emit()
+                    return
+
+                m_opts = copy.copy(self._options)
+                m_opts.method = m_key
+                m_opts.should_stop = self._check_stop
+                m_tag = f"{m_name} ({m_idx}/{total_m})"
+
+                if self._warm_start and self._n_harmonics > 1:
+                    prev_res: Optional[ExperimentResult] = None
+                    total_iter = 0
+                    total_evals = 0
+                    total_time = 0.0
+                    for k_n in range(1, self._n_harmonics + 1):
+                        if self._stop_event.is_set():
+                            self.cancelled.emit()
+                            return
+                        prefix = f"{m_tag} · n = {k_n}/{self._n_harmonics}"
+                        self.progress.emit(prefix)
+                        m_opts.on_progress = make_progress_cb(prefix)
+                        step_res = optimize_operation(
+                            self._setup,
+                            n_harmonics=k_n,
+                            initial_guess=prev_res,
+                            options=m_opts,
+                        )
+                        if self._stop_event.is_set():
+                            self.cancelled.emit()
+                            return
+                        total_iter += step_res.iterations
+                        total_evals += step_res.func_evals
+                        total_time += step_res.elapsed_time
+                        prev_res = step_res
+                    assert prev_res is not None
+                    result = replace(
+                        prev_res,
+                        iterations=total_iter,
+                        func_evals=total_evals,
+                        elapsed_time=total_time,
+                    )
+                else:
+                    self.progress.emit(m_tag)
+                    m_opts.on_progress = make_progress_cb(m_tag)
+                    result = optimize_operation(
+                        self._setup,
+                        n_harmonics=self._n_harmonics,
+                        initial_guess=None,
+                        options=m_opts,
+                    )
+                    if self._stop_event.is_set():
+                        self.cancelled.emit()
+                        return
+
+                diag_after = compute_diagnostics(
+                    self._setup.manipulator,
+                    phases,
+                    result,
+                    g=self._setup.get_g(),
+                    num_points=self._setup.num_points,
+                )
+
+                m_opts.on_progress = None
+                runs.append(
+                    OptimizationRunPayload(
+                        manipulator_record=self._manipulator_record,
+                        setup=self._setup,
+                        n_harmonics=self._n_harmonics,
+                        options=copy.copy(m_opts),
+                        method_name=m_name,
+                        baseline=baseline,
+                        result=result,
+                        diag_before=diag_before,
+                        diag_after=diag_after,
+                        warm_start=self._warm_start and self._n_harmonics > 1,
+                    )
+                )
+
+            payload = MethodsComparePayload(
+                manipulator_record=self._manipulator_record,
+                setup=self._setup,
+                n_harmonics=self._n_harmonics,
+                warm_start=self._warm_start and self._n_harmonics > 1,
+                options=copy.copy(self._options),
+                baseline=baseline,
+                runs=runs,
+                total_elapsed_time=time.perf_counter() - t0,
+            )
+            self.completed.emit(payload)
+        except OptimizationCancelled:
+            self.cancelled.emit()
+        except Exception as exc:
+            traceback.print_exc()
+            self.failed.emit(str(exc))
+        finally:
+            self._options.on_progress = None
+                       

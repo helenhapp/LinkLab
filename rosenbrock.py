@@ -102,7 +102,8 @@ def method_rosenbrock(func, x0, epsilon=1e-4, f_tol=None, max_iter=200, line_sea
                     last_yield = time.perf_counter()
 
             alpha, f_alpha = line_search(func, y, p[j], window, xatol, max_line_iter)
-            if f_alpha < f_y:  # приймаємо крок лише якщо він справді покращує функцію
+            min_drop = f_tol * max(1.0, abs(f_y))
+            if f_alpha < f_y - min_drop:
                 lambdas[j] = alpha
                 y = y + alpha * p[j]
                 f_y = f_alpha

@@ -353,6 +353,7 @@ class OptimizationPage(QWidget):
     """Екран "Оптимізація": ліворуч — вхідні дані, праворуч — результати, графіки, кінограми."""
 
     openManipulatorsRequested = Signal()
+    openInResearchRequested = Signal()
     toastRequested = Signal(str, str)
     presetsChanged = Signal()
 
@@ -383,6 +384,9 @@ class OptimizationPage(QWidget):
         self._torque_chk_no_drives: Optional[StyledCheckBox] = None
         self._suppress_stale = False
         self._angle_unit: str = ANGLE_DEG
+        self._res_theta_unit_lbl: Optional[QLabel] = None
+        self._res_theta1_lbl: Optional[QLabel] = None
+        self._res_theta2_lbl: Optional[QLabel] = None
 
         root = QHBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -584,6 +588,7 @@ class OptimizationPage(QWidget):
         try:
             self._mode_seg.set_current("cycle", emit=False)
             self._apply_mode_ui("cycle", auto_toggle_drives=True)
+            self._plane_radio_vert.setChecked(True)
 
             self._alpha1_input.set_values(None, None)
             self._alpha2_input.set_values(None, None)
@@ -679,6 +684,7 @@ class OptimizationPage(QWidget):
             "manipulator_id": self._current_record.id if self._current_record is not None else None,
             "manipulator_name": self._current_record.name if self._current_record is not None else None,
             "mode": self._mode_seg.current_key(),
+            "g": 0.0 if self._plane_radio_horiz.isChecked() else 9.81,
             "angles_deg": {
                 "alpha_1_start": _ui_to_deg(a1_s),
                 "alpha_1_end": _ui_to_deg(a1_e),
@@ -820,7 +826,27 @@ class OptimizationPage(QWidget):
         self._mode_seg.changed.connect(self._on_mode_changed)
         sec.addWidget(self._mode_seg)
 
-        # Порожні поля крайових кутів на старті (як у дизайні)
+        plane_lbl = QLabel("Площина руху", parent)
+        plane_lbl.setObjectName("FieldLabel")
+        sec.addWidget(plane_lbl)
+
+        plane_row = QHBoxLayout()
+        plane_row.setContentsMargins(0, 0, 0, 0)
+        plane_row.setSpacing(20)
+        self._plane_radio_vert = StyledRadioButton("Вертикальна (g = 9.81)", parent)
+        self._plane_radio_horiz = StyledRadioButton("Горизонтальна (g = 0)", parent)
+        self._plane_radio_vert.setChecked(True)
+
+        self._plane_radio_group = QButtonGroup(parent)
+        self._plane_radio_group.addButton(self._plane_radio_vert)
+        self._plane_radio_group.addButton(self._plane_radio_horiz)
+
+        plane_row.addWidget(self._plane_radio_vert)
+        plane_row.addWidget(self._plane_radio_horiz)
+        plane_row.addStretch(1)
+        sec.addLayout(plane_row)
+
+        # Порожні поля крайових кутів на старті
         angles_row = QHBoxLayout()
         angles_row.setSpacing(12)
 
@@ -1342,7 +1368,22 @@ class OptimizationPage(QWidget):
 
         h_layout.addStretch(1)
 
+        self._to_research_btn = QPushButton(header)
+        self._to_research_btn.setObjectName("IconButton")
+        self._to_research_btn.setFixedSize(40, 38)
+        self._to_research_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._to_research_btn.setIcon(
+            load_icon(self.assets_dir, "bar-chart.svg", 17, TEAL["links"])
+        )
+        self._to_research_btn.setIconSize(icon_size(17))
+        self._to_research_btn.setToolTip(
+            'Перенести поточну задачу у вкладку "Дослідження"'
+        )
+        self._to_research_btn.clicked.connect(self.openInResearchRequested.emit)
+        h_layout.addWidget(self._to_research_btn)
+
         self._export_btn = QPushButton(header)
+        
         self._export_btn.setObjectName("IconButton")
         self._export_btn.setFixedSize(40, 38)
         self._export_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -1569,8 +1610,8 @@ class OptimizationPage(QWidget):
 
         self._update_drive_bounds_display(self._current_record)
 
-        if self._last_payload is not None:
-            self._render_results(self._last_payload)
+        if self._last_payload is not None and old_unit != new_unit:
+            self._update_results_angle_unit()
             if self._angles_card is not None:
                 fn, _ = build_angles_card_figure(
                     self._last_payload,
@@ -2121,7 +2162,8 @@ class OptimizationPage(QWidget):
             alpha_2_start=display_to_rad(a2_s, self._angle_unit),
             alpha_2_end=display_to_rad(a2_e, self._angle_unit),
         )
-        operation = OperationConfig(angles=angles, T_1=t1_val, T_2=t2_val, payload_mass=mass_val)
+        g_val = 0.0 if self._plane_radio_horiz.isChecked() else 9.81
+        operation = OperationConfig(angles=angles, T_1=t1_val, T_2=t2_val, payload_mass=mass_val, g=g_val)
         setup = ExperimentSetup(
             manipulator=rec.to_manipulator_params(),
             operation=operation,
@@ -2266,7 +2308,21 @@ class OptimizationPage(QWidget):
                 if sub_layout is not None:
                     self._clear_layout(sub_layout)
 
+    def _update_results_angle_unit(self) -> None:
+        if self._last_payload is None:
+            return
+        res = self._last_payload.result
+        if self._res_theta_unit_lbl is not None:
+            self._res_theta_unit_lbl.setText(angle_symbol(self._angle_unit))
+        if self._res_theta1_lbl is not None:
+            self._res_theta1_lbl.setText(format_angle_value(res.drive_1.theta, self._angle_unit))
+        if self._res_theta2_lbl is not None:
+            self._res_theta2_lbl.setText(format_angle_value(res.drive_2.theta, self._angle_unit))
+
     def _render_results(self, payload: OptimizationRunPayload) -> None:
+        self._res_theta_unit_lbl = None
+        self._res_theta1_lbl = None
+        self._res_theta2_lbl = None
         self._clear_layout(self._results_layout)
         host = self._results_container
         lay = self._results_layout
@@ -2332,6 +2388,8 @@ class OptimizationPage(QWidget):
         ]
         if payload.warm_start:
             line1_parts.append("Warm\u00a0Start")
+        if setup.get_g() == 0:
+            line1_parts.append("горизонтальна\u00a0(g\u00a0=\u00a00)")
         if res.starts > 1:
             line1_parts.append(f"кращий\u00a0старт\u00a0{res.best_start + 1}/{res.starts}")
 
@@ -2619,6 +2677,8 @@ class OptimizationPage(QWidget):
             u_lbl = QLabel(unit, box)
             u_lbl.setStyleSheet("font-size: 14px; color: #62636C;")
             grid.addWidget(u_lbl, r_idx, 0)
+            if idx == 1:
+                self._res_theta_unit_lbl = u_lbl
 
             for base_col, sym, val, is_on, is_opt in ((1, s1, v1, on1, opt1), (5, s2, v2, on2, opt2)):
                 grid.addWidget(_StatusDot(is_opt, enabled=is_on, parent=box), r_idx, base_col)
@@ -2637,7 +2697,12 @@ class OptimizationPage(QWidget):
                 color = "#1E1F24" if is_on else GREY["solid1"]
                 val_lbl.setStyleSheet(f"font-size: 15px; font-weight: 500; color: {color};")
                 grid.addWidget(val_lbl, r_idx, base_col + 2)
-
+                if idx == 1 and is_on:
+                    if base_col == 1:
+                        self._res_theta1_lbl = val_lbl
+                    else:
+                        self._res_theta2_lbl = val_lbl
+                        
             r_idx += 1
 
         grid.addWidget(_v_rule(box), 0, 4, r_idx, 1)
@@ -3042,6 +3107,11 @@ class OptimizationPage(QWidget):
             self._mode_seg.set_current(mode, emit=False)
             self._apply_mode_ui(mode, auto_toggle_drives=False)
 
+            g_v = cfg.get("g")
+            is_horiz = g_v is not None and float(g_v) == 0.0
+            self._plane_radio_horiz.setChecked(is_horiz)
+            self._plane_radio_vert.setChecked(not is_horiz)
+
             def _deg_to_ui(v: Any) -> Optional[float]:
                 return (
                     round_angle_for_input(convert_angle(float(v), ANGLE_DEG, self._angle_unit), self._angle_unit)
@@ -3300,6 +3370,7 @@ class OptimizationPage(QWidget):
             "manipulator_id": payload.manipulator_record.id,
             "manipulator_name": payload.manipulator_record.name,
             "mode": setup.mode,
+            "g": op.g,
             "angles_deg": {
                 "alpha_1_start": math.degrees(ang.alpha_1_start),
                 "alpha_1_end": math.degrees(ang.alpha_1_end),

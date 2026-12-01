@@ -410,8 +410,9 @@ class PenaltyFunction:
 def _method_powell(func, x0, epsilon=1e-4, max_iter=200, verbose=False, should_stop=None):
     """Безумовна мінімізація методом Пауелла із підтримкою зупинки."""
     u0 = np.asarray(x0, dtype=float).copy()
+    f0 = float(func(u0))
     if u0.size == 0:
-        return u0, float(func(u0)), 0, True
+        return u0, f0, 0, True
 
     def wrapped(u_vec):
         if should_stop is not None and should_stop():
@@ -436,6 +437,10 @@ def _method_powell(func, x0, epsilon=1e-4, max_iter=200, verbose=False, should_s
     f_opt = float(res.fun)
     iterations = int(getattr(res, "nit", 0) or 0)
     converged = bool(res.success and np.isfinite(f_opt))
+
+    f_tol = max(1e-12, 0.01 * float(epsilon))
+    if not np.isfinite(f_opt) or f_opt >= f0 - f_tol * max(1.0, abs(f0)):
+        return u0, f0, iterations, converged
     return u_opt, f_opt, iterations, converged
 
 

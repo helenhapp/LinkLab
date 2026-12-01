@@ -13,7 +13,12 @@ from dynamics import ReducedCoefficients, active_torques, drive_torques
 from kinematics import compute_poly_coeffs, compute_link_kinematics
 from models import ExperimentResult, ExperimentSetup, PassiveDriveSetup
 from reporting import format_limit_violations
-from ui.worker import OptimizationRunPayload, SeriesNRunPayload
+from ui.plotting_gui import (
+    find_series_n_best_index,
+    find_series_n_plateau_index,
+    series_n_effective_costs,
+)
+from ui.worker import MethodsComparePayload, OptimizationRunPayload, SeriesNRunPayload
 
 from ui.angle_units import (
     ANGLE_DEG,
@@ -151,6 +156,7 @@ def build_export_dict(
         },
         "inputs": {
             "mode": setup.mode,
+            "g": float(op.g),
             "angles_deg": {
                 "alpha_1_start": _round_deg(ang.alpha_1_start),
                 "alpha_1_end": _round_deg(ang.alpha_1_end),
@@ -253,6 +259,7 @@ def export_run_txt(filepath: Path, payload: OptimizationRunPayload, angle_unit: 
         "2. ТРАНСПОРТНА ОПЕРАЦІЯ ТА НАЛАШТУВАННЯ",
         "-" * 64,
         f"Тип руху: {mode_names.get(setup.mode, setup.mode)}",
+        f"Площина руху: {'горизонтальна (g = 0 м/с^2)' if op.g == 0 else f'вертикальна (g = {op.g:g} м/с^2)'}",
         f"alpha_1: {format_angle_value(ang.alpha_1_start, unit)} {a_sym} -> {format_angle_value(ang.alpha_1_end, unit)} {a_sym}",
         f"alpha_2: {format_angle_value(ang.alpha_2_start, unit)} {a_sym} -> {format_angle_value(ang.alpha_2_end, unit)} {a_sym}",
     ]
@@ -460,6 +467,7 @@ def load_import_config(filepath: Path) -> dict[str, Any]:
             "manipulator_id": _to_int(manip.get("id")),
             "manipulator_name": str(manip.get("name", "")).strip() or None,
             "mode": str(inp.get("mode", "cycle")),
+            "g": _to_float(inp.get("g")),
             "angles_deg": {
                 "alpha_1_start": _to_float(ang.get("alpha_1_start")),
                 "alpha_1_end": _to_float(ang.get("alpha_1_end")),
@@ -539,6 +547,7 @@ def load_import_config(filepath: Path) -> dict[str, Any]:
         "manipulator_id": None,
         "manipulator_name": manip_name,
         "mode": mode,
+        "g": _to_float(raw.get("g")),
         "angles_deg": angles_deg,
         "T_1": _to_float(raw.get("T_1")),
         "T_2": _to_float(raw.get("T_2")),
@@ -720,58 +729,78 @@ def export_series_n_txt(
     ang = op.angles
     unit = normalize_angle_unit(angle_unit)
     a_sym = angle_symbol(unit)
+    
     mode_names = {"cycle": "Повний цикл", "phase1": "Лише фаза 1", "phase2": "Лише фаза 2"}
     has_nd = any(r.active_only_result is not None for r in series.runs)
+    eff_iters, eff_evals, eff_times = series_n_effective_costs(series)
+    ws_note = (
+        "увімкнено (ітерації, обчислення та час у таблиці — накопичені)"
+        if series.warm_start
+        else "вимкнено"
+    )
 
     lines: list[str] = [
         "LinkLab — Зведений звіт серії оптимізацій за кількістю гармонік n",
-        "=" * 72,
+        "=" * 76,
         f"Дата формування: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
         f"Метод оптимізації: {series.method_name}",
-        f"Warm Start: {'увімкнено' if series.warm_start else 'вимкнено'}",
+        f"Warm Start: {ws_note}",
         f"Значення n: {', '.join(str(v) for v in series.n_values)}",
         f"Загальний час розрахунку: {series.total_elapsed_time:.2f} с",
         "",
         f"Маніпулятор: {rec.name} (l1={rec.link_1_length} м, l2={rec.link_2_length} м)",
-        f"Тип руху: {mode_names.get(setup.mode, setup.mode)} | "
+        f"Тип руху: {mode_names.get(setup.mode, setup.mode)} "
+        f"({'горизонтальна, g = 0' if op.g == 0 else f'вертикальна, g = {op.g:g}'}) | "
         f"alpha_1: {format_angle_value(ang.alpha_1_start, unit)} {a_sym} -> {format_angle_value(ang.alpha_1_end, unit)} {a_sym} | "
         f"alpha_2: {format_angle_value(ang.alpha_2_start, unit)} {a_sym} -> {format_angle_value(ang.alpha_2_end, unit)} {a_sym}",
         f"Базова енергія (z = 0, без приводів): {series.baseline.optimal_energy:.4f} Дж",
         "",
         "ЗВЕДЕНА ТАБЛИЦЯ РЕЗУЛЬТАТІВ",
-        "-" * 72,
+        "-" * 76,
     ]
 
+    it_h = "Ітер. Σ" if series.warm_start else "Ітер."
+    ev_h = "Обчисл. Σ" if series.warm_start else "Обчисл."
+    tm_h = "Час Σ, с" if series.warm_start else "Час, с"
     if has_nd:
-        lines.append(f"{'n':>3} | {'E*, Дж':>10} | {'Без прив.':>10} | {'Зміна':>8} | {'Ітер.':>6} | {'Обчисл.':>8} | {'Час, с':>7}")
+        lines.append(f"{'n':>3} | {'E*, Дж':>10} | {'Без прив.':>10} | {'Зміна':>8} | {it_h:>7} | {ev_h:>9} | {tm_h:>8}")
     else:
-        lines.append(f"{'n':>3} | {'E*, Дж':>10} | {'Зміна':>8} | {'Ітер.':>6} | {'Обчисл.':>8} | {'Час, с':>7}")
-    lines.append("-" * 72)
+        lines.append(f"{'n':>3} | {'E*, Дж':>10} | {'Зміна':>8} | {it_h:>7} | {ev_h:>9} | {tm_h:>8}")
+    lines.append("-" * 76)
 
     base_e = series.baseline.optimal_energy
-    for run in series.runs:
+    for idx, run in enumerate(series.runs):
         res = run.result
         pct = _fmt_pct(base_e, res.optimal_energy)
         if has_nd:
             nd_s = f"{run.active_only_result.optimal_energy:.4f}" if run.active_only_result is not None else "—"
             lines.append(
                 f"{run.n_harmonics:>3} | {res.optimal_energy:>10.4f} | {nd_s:>10} | {pct:>8} | "
-                f"{res.iterations:>6} | {res.func_evals:>8} | {res.elapsed_time:>7.2f}"
+                f"{eff_iters[idx]:>7} | {eff_evals[idx]:>9} | {eff_times[idx]:>8.2f}"
             )
         else:
             lines.append(
                 f"{run.n_harmonics:>3} | {res.optimal_energy:>10.4f} | {pct:>8} | "
-                f"{res.iterations:>6} | {res.func_evals:>8} | {res.elapsed_time:>7.2f}"
+                f"{eff_iters[idx]:>7} | {eff_evals[idx]:>9} | {eff_times[idx]:>8.2f}"
             )
 
-    best_run = min(series.runs, key=lambda r: r.result.optimal_energy)
+    best_idx = find_series_n_best_index(series)
+    best_run = series.runs[best_idx]
+    plateau_idx = find_series_n_plateau_index(series)
     lines.extend(
         [
-            "-" * 72,
+            "-" * 76,
             f"Найкращий результат: n = {best_run.n_harmonics}, "
             f"E* = {best_run.result.optimal_energy:.4f} Дж ({_fmt_pct(base_e, best_run.result.optimal_energy)})",
         ]
     )
+    if plateau_idx is not None:
+        p_run = series.runs[plateau_idx]
+        lines.append(
+            f"Точка насичення (плато): n = {p_run.n_harmonics}, "
+            f"E* = {p_run.result.optimal_energy:.4f} Дж ({_fmt_pct(base_e, p_run.result.optimal_energy)})"
+        )
+        
     filepath.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
@@ -788,10 +817,15 @@ def export_series_n_csv(
     has_d1 = series.setup.drive_1 is not None
     has_d2 = series.setup.drive_2 is not None
 
+    eff_iters, eff_evals, eff_times = series_n_effective_costs(series)
+
     headers = ["n", "baseline_energy_J", "optimal_energy_J", "change_pct"]
     if has_nd:
         headers.append("no_drives_energy_J")
-    headers.extend(["iterations", "func_evals", "elapsed_s", "converged"])
+    headers.extend(["iterations", "func_evals", "elapsed_s"])
+    if series.warm_start:
+        headers.extend(["cum_iterations", "cum_func_evals", "cum_elapsed_s"])
+    headers.append("converged")
     if has_d1:
         headers.extend(["c1_Nm_rad", f"theta1_{th_sfx}", "k1_Nms_rad"])
     if has_d2:
@@ -801,7 +835,7 @@ def export_series_n_csv(
     with Path(filepath).open("w", encoding="utf-8", newline="") as f:
         writer = csv.writer(f)
         writer.writerow(headers)
-        for run in series.runs:
+        for idx, run in enumerate(series.runs):
             res = run.result
             pct = ((res.optimal_energy - base_e) / base_e * 100.0) if base_e > 1e-12 else 0.0
             row = [
@@ -818,9 +852,132 @@ def export_series_n_csv(
                     str(res.iterations),
                     str(res.func_evals),
                     f"{res.elapsed_time:.3f}",
-                    "1" if res.converged else "0",
                 ]
             )
+            if series.warm_start:
+                row.extend(
+                    [
+                        str(eff_iters[idx]),
+                        str(eff_evals[idx]),
+                        f"{eff_times[idx]:.3f}",
+                    ]
+                )
+            row.append("1" if res.converged else "0")
+            
+            if has_d1:
+                row.extend([f"{res.drive_1.c:.6f}", f"{res.drive_1.theta * scale:.6f}", f"{res.drive_1.k:.6f}"])
+            if has_d2:
+                row.extend([f"{res.drive_2.c:.6f}", f"{res.drive_2.theta * scale:.6f}", f"{res.drive_2.k:.6f}"])
+            writer.writerow(row)
+
+def export_methods_compare_txt(
+    filepath: Path,
+    cmp_payload: MethodsComparePayload,
+    angle_unit: str = ANGLE_DEG,
+) -> None:
+    """Експортує зведений текстовий звіт порівняння методів оптимізації."""
+    unit = normalize_angle_unit(angle_unit)
+    setup = cmp_payload.setup
+    op = setup.operation
+    rec = cmp_payload.manipulator_record
+    mode_names = {"cycle": "Повний цикл", "phase1": "Лише фаза 1", "phase2": "Лише фаза 2"}
+    ws_text = "Warm Start (1 -> n)" if cmp_payload.warm_start else "старт з нуля (z = 0)"
+    base_e = cmp_payload.baseline.optimal_energy
+    best_run = min(cmp_payload.runs, key=lambda r: r.result.optimal_energy)
+
+    lines = [
+        "=== LinkLab: Порівняння методів оптимізації ===",
+        f"Маніпулятор: {rec.name}",
+        f"Тип руху: {mode_names.get(setup.mode, setup.mode)} "
+        f"({'горизонтальна, g = 0' if op.g == 0 else f'вертикальна, g = {op.g:g}'}) | "
+        f"n = {cmp_payload.n_harmonics} | {ws_text}",
+        f"Чисельні параметри: точок сітки = {setup.num_points}, "
+        f"макс. ітерацій = {cmp_payload.options.max_iter}, tol = {cmp_payload.options.epsilon:g}, "
+        f"мультистарт = +{cmp_payload.options.restarts}",
+        f"Базова енергія (до оптимізації): {base_e:.4f} Дж",
+        f"Найкращий метод: {best_run.method_name} ({best_run.result.optimal_energy:.4f} Дж)",
+        f"Загальний час виконання: {cmp_payload.total_elapsed_time:.2f} с",
+        "",
+        f"{'Метод':<22} | {'E*, Дж':>10} | {'Зміна':>8} | {'Ітер.':>6} | {'Обчисл.':>9} | {'Час, с':>7} | {'Збіжність'}",
+        "-" * 88,
+    ]
+    for run in cmp_payload.runs:
+        res = run.result
+        pct = ((res.optimal_energy - base_e) / base_e * 100.0) if base_e > 1e-12 else 0.0
+        conv = "так" if res.converged else "ліміт"
+        lines.append(
+            f"{run.method_name:<22} | {res.optimal_energy:>10.4f} | {pct:>+7.1f}% | "
+            f"{res.iterations:>6d} | {res.func_evals:>9d} | {res.elapsed_time:>7.2f} | {conv}"
+        )
+
+    if setup.drive_1 is not None or setup.drive_2 is not None:
+        th_sym = angle_symbol(unit)
+        lines.append("")
+        lines.append(f"--- Знайдені параметри пасивних приводів (кути в {th_sym}) ---")
+        for run in cmp_payload.runs:
+            res = run.result
+            parts = []
+            if setup.drive_1 is not None:
+                parts.append(
+                    f"O1: c1={res.drive_1.c:.3f}, th1={format_angle_value(res.drive_1.theta, unit)}, k1={res.drive_1.k:.3f}"
+                )
+            if setup.drive_2 is not None:
+                parts.append(
+                    f"O2: c2={res.drive_2.c:.3f}, th2={format_angle_value(res.drive_2.theta, unit)}, k2={res.drive_2.k:.3f}"
+                )
+            lines.append(f"  {run.method_name}: " + " | ".join(parts))
+
+    Path(filepath).write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def export_methods_compare_csv(
+    cmp_payload: MethodsComparePayload,
+    filepath: Path,
+    angle_unit: str = ANGLE_DEG,
+) -> None:
+    """Експортує зведену таблицю порівняння методів оптимізації у CSV."""
+    unit = normalize_angle_unit(angle_unit)
+    th_sfx = "rad" if unit == ANGLE_RAD else "deg"
+    scale = 1.0 if unit == ANGLE_RAD else float(180.0 / np.pi)
+    has_d1 = cmp_payload.setup.drive_1 is not None
+    has_d2 = cmp_payload.setup.drive_2 is not None
+
+    headers = [
+        "method_key",
+        "method_name",
+        "n",
+        "baseline_energy_J",
+        "optimal_energy_J",
+        "change_pct",
+        "iterations",
+        "func_evals",
+        "elapsed_s",
+        "converged",
+    ]
+    if has_d1:
+        headers.extend(["c1_Nm_rad", f"theta1_{th_sfx}", "k1_Nms_rad"])
+    if has_d2:
+        headers.extend(["c2_Nm_rad", f"theta2_{th_sfx}", "k2_Nms_rad"])
+
+    base_e = cmp_payload.baseline.optimal_energy
+    with Path(filepath).open("w", encoding="utf-8", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(headers)
+        for run in cmp_payload.runs:
+            res = run.result
+            pct = ((res.optimal_energy - base_e) / base_e * 100.0) if base_e > 1e-12 else 0.0
+            row = [
+                run.options.method,
+                run.method_name,
+                str(run.n_harmonics),
+                f"{base_e:.6f}",
+                f"{res.optimal_energy:.6f}",
+                f"{pct:.2f}",
+                str(res.iterations),
+                str(res.func_evals),
+                f"{res.elapsed_time:.3f}",
+                "1" if res.converged else "0",
+            ]
             if has_d1:
                 row.extend([f"{res.drive_1.c:.6f}", f"{res.drive_1.theta * scale:.6f}", f"{res.drive_1.k:.6f}"])
             if has_d2:

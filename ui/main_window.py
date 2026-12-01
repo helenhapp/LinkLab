@@ -85,6 +85,7 @@ class MainWindow(QMainWindow):
         self.manipulators_page.manipulatorsChanged.connect(self.research_page.refresh_data)
         self.manipulators_page.manipulatorsChanged.connect(self.home_page.refresh_stats)
         self.optimization_page.openManipulatorsRequested.connect(lambda: self.navigate("manipulators"))
+        self.optimization_page.openInResearchRequested.connect(self._open_current_in_research)
         self.optimization_page.toastRequested.connect(self.show_toast)
         self.optimization_page.presetsChanged.connect(self.research_page.refresh_presets)
         self.research_page.toastRequested.connect(self.show_toast)
@@ -212,6 +213,10 @@ class MainWindow(QMainWindow):
     def _open_payload_in_calculation(self, payload: OptimizationRunPayload) -> None:
         self.optimization_page.load_external_payload(payload)
         self.navigate("optimization")
+    
+    def _open_current_in_research(self) -> None:
+        self.research_page.pull_from_calculation()
+        self.navigate("research")
 
     def navigate(self, key: str) -> None:
         index_map = {"home": 0, "manipulators": 1, "optimization": 2, "research": 3}

@@ -1968,7 +1968,10 @@ class OptimizationPage(QWidget):
 
                 is_theta = key.startswith("theta")
                 val_si = display_to_rad(val, self._angle_unit) if is_theta else val
-                if val_si < lo - 1e-9 or val_si > hi + 1e-9:
+                # Поля вводу округлюють радіани до 4 знаків (град — до 2), тому на межі
+                # можлива похибка до ~1e-4 рад (напр. π/2 → 1.5708); її підтискаємо до [lo, hi]
+                bound_tol = 1e-4 if is_theta else 1e-9
+                if val_si < lo - bound_tol or val_si > hi + bound_tol:
                     if is_theta:
                         lo_s = format_angle_value(lo, self._angle_unit)
                         hi_s = format_angle_value(hi, self._angle_unit)
@@ -1979,7 +1982,7 @@ class OptimizationPage(QWidget):
                     errors.append(f'Стартове значення "{sym}" виходить за межі [{lo_s}; {hi_s}].')
                     parsed.append(val_si)
                 else:
-                    parsed.append(val_si)
+                    parsed.append(min(max(val_si, lo), hi))
 
             return rec.make_drive_setup(
                 joint,

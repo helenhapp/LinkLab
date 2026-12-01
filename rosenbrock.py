@@ -45,14 +45,14 @@ def line_search(func, y, direction, window, xatol, max_line_iter):
     return float(res.x), float(res.fun)
 
 
-def method_rosenbrock(func, x0, epsilon=1e-4, f_tol=1e-6, max_iter=200, line_search_tol=1e-3,
+def method_rosenbrock(func, x0, epsilon=1e-4, f_tol=None, max_iter=200, line_search_tol=1e-3,
                       max_line_iter=15, initial_step=0.1, window_factor=10.0, verbose=False, should_stop=None):
     """Мінімізує функцію func(x) (x — numpy-вектор, результат — число) з початкової точки x0.
 
     Параметри:
       epsilon          — зупинка, коли зсув за ітерацію ||Δx|| менший за epsilon;
-      f_tol            — зупинка, коли зміна функції за ітерацію менша за f_tol·max(1, |f|)
-                         двічі поспіль (відносна умова);
+      f_tol            — відносна зупинка за зміною функції двічі поспіль;
+                         якщо None, автоматично задається як max(1e-12, 0.01 · epsilon);
       max_iter         — максимальна кількість ітерацій;
       line_search_tol  — точність одномірного пошуку відносно його вікна;
       max_line_iter    — ліміт ітерацій одного одномірного пошуку;
@@ -60,7 +60,10 @@ def method_rosenbrock(func, x0, epsilon=1e-4, f_tol=1e-6, max_iter=200, line_sea
 
     Повертає (x_opt, f_opt, кількість ітерацій).
     """
+    if f_tol is None:
+        f_tol = max(1e-12, 0.01 * float(epsilon))
     x_curr = np.array(x0, dtype=float)
+    
     n = len(x_curr)
     f_curr = float(func(x_curr))
 

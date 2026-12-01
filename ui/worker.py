@@ -3,6 +3,7 @@
 from dataclasses import dataclass, replace
 import threading
 import time
+import traceback
 from typing import Optional, Callable
 
 from PySide6.QtCore import QObject, QThread, Signal
@@ -222,7 +223,8 @@ class OptimizationWorker(QThread):
             self.completed.emit(payload)
         except OptimizationCancelled:
             self.cancelled.emit()
-        except Exception as exc:
+        except Exception as exc: 
+            traceback.print_exc()
             self.failed.emit(str(exc))
         finally:
             self._options.on_progress = None
@@ -416,6 +418,7 @@ class SeriesNWorker(QThread):
         except OptimizationCancelled:
             self.cancelled.emit()
         except Exception as exc:
+            traceback.print_exc()
             self.failed.emit(str(exc))
         finally:
             self._options.on_progress = None

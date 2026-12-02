@@ -8,6 +8,7 @@ from typing import Any, Callable, Optional, Union
 from PySide6.QtCore import QPoint, QRectF, QSize, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QPainterPath
 from PySide6.QtWidgets import (
+    QDialog,
     QFileDialog,
     QFrame,
     QGridLayout,
@@ -40,6 +41,8 @@ from models import (
 from optimization import OptimizerOptions
 from storage.database import ManipulatorDatabase, ManipulatorRecord, PresetRecord
 from storage.io_exchange import (
+    export_angle_series_csv,
+    export_angle_series_txt,
     export_methods_compare_csv,
     export_methods_compare_txt,
     export_series_n_csv,
@@ -59,6 +62,8 @@ from ui.angle_units import (
 )
 from ui.icons import icon_size, load_icon
 from ui.plotting_gui import (
+    build_angle_series_efficiency_figure,
+    build_angle_series_figure,
     build_methods_compare_figure,
     build_methods_convergence_figure,
     build_methods_cost_figure,
@@ -76,10 +81,13 @@ from ui.widgets.controls import (
     SegmentedControl,
     StyledCheckBox,
 )
-from ui.widgets.dialogs import ProgressDialog, WarningRetryDialog
+from ui.widgets.dialogs import ConfirmDeleteDialog, ProgressDialog, WarningRetryDialog
 from ui.widgets.inputs import IntInput, RangeInput, UnitNumberInput, format_clean_float
 from ui.widgets.plot_card import PlotCard
 from ui.worker import (
+    AngleSeriesRunPayload,
+    AngleSeriesWorker,
+    AngleSetSpec,
     MethodsComparePayload,
     MethodsCompareWorker,
     OptimizationRunPayload,
@@ -98,6 +106,11 @@ _TABLE_METHOD_NAMES: dict[str, str] = {
     "hooke_jeeves": "Хука-Дживса",
     "powell": "Пауелла",
 }
+
+_DEFAULT_ANGLE_SETS_DEG: list[tuple[str, float, float, float, float]] = [
+    ("Приклад 1", -45.0, 45.0, 0.0, 100.0),
+    ("Приклад 2", 0.0, 60.0, 0.0, 120.0),
+]
 
 
 def _fmt_tol(value: Optional[float]) -> str:
@@ -293,6 +306,139 @@ class _SummaryTableDelegate(QStyledItemDelegate):
         painter.restore()
         
 
+class _AngleSetDialog(QDialog):
+    """Діалог додавання або редагування набору крайових кутів."""
+
+    def __init__(
+        self,
+        angle_unit: str,
+        initial_label: str = "",
+        initial_angles: Optional[BoundaryAngles] = None,
+        title: str = "Новий набір кутів",
+        confirm_text: str = "Додати",
+        parent: Optional[QWidget] = None,
+    ):
+        super().__init__(parent)
+        self._angle_unit = normalize_angle_unit(angle_unit)
+        self._result_spec: Optional[AngleSetSpec] = None
+
+        self.setWindowTitle(title)
+        self.setModal(True)
+        self.setMinimumWidth(400)
+        self.setStyleSheet("QDialog { background-color: #FFFFFF; }")
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(24, 22, 24, 20)
+        lay.setSpacing(12)
+
+        hdr = QLabel(title, self)
+        hdr.setObjectName("SectionTitle")
+        lay.addWidget(hdr)
+
+        name_cap = QLabel("Назва набору (для графіків та звіту)", self)
+        name_cap.setObjectName("FieldLabel")
+        lay.addWidget(name_cap)
+
+        self._name_edit = QLineEdit(self)
+        self._name_edit.setFixedHeight(40)
+        self._name_edit.setPlaceholderText("Наприклад: Приклад 3")
+        self._name_edit.setText(initial_label)
+        self._name_edit.setStyleSheet(
+            "QLineEdit { background: #FFFFFF; border: 1.5px solid #D8D9E0; border-radius: 8px; "
+            "padding: 0 12px; font-size: 14px; color: #1E1F24; }"
+            f"QLineEdit:focus {{ border-color: {TEAL['solid1']}; }}"
+        )
+        lay.addWidget(self._name_edit)
+
+        a_sym = angle_symbol(self._angle_unit)
+
+        a1_cap = QLabel("α₁ поч. → α₁ кін.", self)
+        a1_cap.setObjectName("FieldLabel")
+        lay.addWidget(a1_cap)
+
+        self._a1_input = RangeInput(a_sym, "поч.", "кін.", parent=self)
+        lay.addWidget(self._a1_input)
+
+        a2_cap = QLabel("α₂ поч. → α₂ кін.", self)
+        a2_cap.setObjectName("FieldLabel")
+        lay.addWidget(a2_cap)
+
+        self._a2_input = RangeInput(a_sym, "поч.", "кін.", parent=self)
+        lay.addWidget(self._a2_input)
+
+        if initial_angles is not None:
+            self._a1_input.set_values(
+                round_angle_for_input(rad_to_display(initial_angles.alpha_1_start, self._angle_unit), self._angle_unit),
+                round_angle_for_input(rad_to_display(initial_angles.alpha_1_end, self._angle_unit), self._angle_unit),
+            )
+            self._a2_input.set_values(
+                round_angle_for_input(rad_to_display(initial_angles.alpha_2_start, self._angle_unit), self._angle_unit),
+                round_angle_for_input(rad_to_display(initial_angles.alpha_2_end, self._angle_unit), self._angle_unit),
+            )
+
+        self._err_lbl = QLabel("", self)
+        self._err_lbl.setStyleSheet("font-size: 12.5px; color: #DC2626;")
+        self._err_lbl.setWordWrap(True)
+        self._err_lbl.hide()
+        lay.addWidget(self._err_lbl)
+
+        btn_row = QHBoxLayout()
+        btn_row.setContentsMargins(0, 6, 0, 0)
+        btn_row.setSpacing(10)
+        btn_row.addStretch(1)
+
+        cancel_btn = QPushButton("Скасувати", self)
+        cancel_btn.setObjectName("SecondaryButton")
+        cancel_btn.setFixedHeight(38)
+        cancel_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        cancel_btn.clicked.connect(self.reject)
+        btn_row.addWidget(cancel_btn)
+
+        ok_btn = QPushButton(confirm_text, self)
+        ok_btn.setObjectName("PrimaryButton")
+        ok_btn.setFixedHeight(38)
+        ok_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        ok_btn.setDefault(True)
+        ok_btn.clicked.connect(self._on_confirm)
+        btn_row.addWidget(ok_btn)
+
+        lay.addLayout(btn_row)
+
+    def _on_confirm(self) -> None:
+        self._a1_input.set_invalid(False)
+        self._a2_input.set_invalid(False)
+        self._err_lbl.hide()
+
+        a1_s, a1_e = self._a1_input.values()
+        a2_s, a2_e = self._a2_input.values()
+
+        if a1_s is None or a1_e is None:
+            self._a1_input.set_invalid(True, "Вкажіть початковий і кінцевий кут α₁.")
+            self._err_lbl.setText("Вкажіть початковий і кінцевий кут α₁.")
+            self._err_lbl.show()
+            return
+        if a2_s is None or a2_e is None:
+            self._a2_input.set_invalid(True, "Вкажіть початковий і кінцевий кут α₂.")
+            self._err_lbl.setText("Вкажіть початковий і кінцевий кут α₂.")
+            self._err_lbl.show()
+            return
+
+        label = self._name_edit.text().strip()
+        self._result_spec = AngleSetSpec(
+            label=label,
+            angles=BoundaryAngles(
+                alpha_1_start=display_to_rad(a1_s, self._angle_unit),
+                alpha_1_end=display_to_rad(a1_e, self._angle_unit),
+                alpha_2_start=display_to_rad(a2_s, self._angle_unit),
+                alpha_2_end=display_to_rad(a2_e, self._angle_unit),
+            ),
+        )
+        self.accept()
+
+    def result_spec(self) -> Optional[AngleSetSpec]:
+        return self._result_spec
+
+
 class ResearchPage(QWidget):
     """Екран "Дослідження": серія за n та порівняння методів оптимізації."""
 
@@ -328,12 +474,17 @@ class ResearchPage(QWidget):
         self._selected_compare_row: int = -1
         self._compare_stale: bool = False
 
+        self._last_angles: Optional[AngleSeriesRunPayload] = None
+        self._selected_angle_row: int = -1
+        self._angles_stale: bool = False
+        self._angle_sets_data: list[AngleSetSpec] = []
+
         self._active_plot_cards: list[PlotCard] = []
         self._open_calc_btn: Optional[QPushButton] = None
         self._selected_hint_lbl: Optional[QLabel] = None
 
         self._suppress_stale: bool = False
-        self._worker: Optional[Union[SeriesNWorker, MethodsCompareWorker]] = None
+        self._worker: Optional[Union[SeriesNWorker, MethodsCompareWorker, AngleSeriesWorker]] = None
         self._progress_dialog: Optional[ProgressDialog] = None
 
         root = QHBoxLayout(self)
@@ -347,6 +498,7 @@ class ResearchPage(QWidget):
         self._apply_research_mode("series_n")
         self._update_n_series_preview()
         self._update_compare_n_preview()
+        self._update_angle_n_preview()
         self._sync_multistart_fields()
         self._connect_stale_signals()
 
@@ -391,6 +543,18 @@ class ResearchPage(QWidget):
 
         layout.addWidget(header)
 
+        self._error_banner_wrap = QWidget(card)
+        err_wrap_lay = QVBoxLayout(self._error_banner_wrap)
+        err_wrap_lay.setContentsMargins(16, 10, 16, 0)
+        err_wrap_lay.setSpacing(0)
+
+        self._error_banner = QLabel("", self._error_banner_wrap)
+        self._error_banner.setObjectName("ErrorBanner")
+        self._error_banner.setWordWrap(True)
+        err_wrap_lay.addWidget(self._error_banner)
+        self._error_banner_wrap.hide()
+        layout.addWidget(self._error_banner_wrap)
+
         scroll = QScrollArea(card)
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -413,12 +577,6 @@ class ResearchPage(QWidget):
         sub.setWordWrap(True)
         body_lay.addWidget(sub)
 
-        self._error_banner = QLabel("", body)
-        self._error_banner.setObjectName("ErrorBanner")
-        self._error_banner.setWordWrap(True)
-        self._error_banner.hide()
-        body_lay.addWidget(self._error_banner)
-
         # 1. Базова задача
         body_lay.addLayout(self._build_base_task_section(body))
         body_lay.addWidget(_h_rule(body))
@@ -431,7 +589,8 @@ class ResearchPage(QWidget):
         self._mode_seg = SegmentedControl(
             [
                 ("series_n", "Серія за n"),
-                ("compare_methods", "Порівняння методів"),
+                ("compare_methods", "Методи"),
+                ("angle_sets", "Набори кутів"),
             ],
             parent=body,
         )
@@ -445,6 +604,10 @@ class ResearchPage(QWidget):
         self._compare_methods_wrap = self._build_compare_methods_section(body)
         self._compare_methods_wrap.hide()
         body_lay.addWidget(self._compare_methods_wrap)
+
+        self._angle_sets_wrap = self._build_angle_sets_section(body)
+        self._angle_sets_wrap.hide()
+        body_lay.addWidget(self._angle_sets_wrap)
 
         body_lay.addWidget(_h_rule(body))
 
@@ -707,6 +870,287 @@ class ResearchPage(QWidget):
         sec.addLayout(ws_box)
         return wrap
 
+    def _format_angle_pair(self, start_rad: float, end_rad: float, compact: bool = False) -> str:
+        s_txt = format_angle_value(start_rad, self._angle_unit, decimals_deg=1, decimals_rad=2)
+        e_txt = format_angle_value(end_rad, self._angle_unit, decimals_deg=1, decimals_rad=2)
+        sym = "°" if self._angle_unit == ANGLE_DEG else ""
+        arrow = "\u2009→\u2009" if compact else " → "
+        return f"{s_txt}{sym}{arrow}{e_txt}{sym}"
+
+    def _angle_col_headers(self) -> tuple[str, str]:
+        if self._angle_unit == ANGLE_DEG:
+            return "α₁", "α₂"
+        return "α₁ (рад)", "α₂ (рад)"
+
+    def _build_angle_sets_section(self, parent: QWidget) -> QWidget:
+        wrap = QWidget(parent)
+        sec = QVBoxLayout(wrap)
+        sec.setContentsMargins(0, 0, 0, 0)
+        sec.setSpacing(10)
+
+        hdr_row = QHBoxLayout()
+        hdr_row.setContentsMargins(0, 0, 0, 0)
+        hdr_row.setSpacing(6)
+
+        self._angle_sets_cap_lbl = QLabel(
+            f"Набори кутів ({angle_symbol(self._angle_unit)})",
+            wrap,
+        )
+        self._angle_sets_cap_lbl.setObjectName("FieldLabel")
+        hdr_row.addWidget(self._angle_sets_cap_lbl)
+        hdr_row.addStretch(1)
+
+        add_btn = QPushButton("+ Додати", wrap)
+        add_btn.setObjectName("OutlineTealButton")
+        add_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        add_btn.setFixedHeight(26)
+        add_btn.setStyleSheet("font-size: 12px; padding: 0 9px;")
+        add_btn.clicked.connect(self._on_add_angle_set_clicked)
+        hdr_row.addWidget(add_btn)
+
+        self._edit_angle_set_btn = QPushButton("Змінити", wrap)
+        self._edit_angle_set_btn.setObjectName("SecondaryButton")
+        self._edit_angle_set_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._edit_angle_set_btn.setFixedHeight(26)
+        self._edit_angle_set_btn.setStyleSheet("font-size: 12px; padding: 0 9px;")
+        self._edit_angle_set_btn.clicked.connect(self._on_edit_angle_set_clicked)
+        hdr_row.addWidget(self._edit_angle_set_btn)
+
+        self._remove_angle_set_btn = QPushButton("Видалити", wrap)
+        self._remove_angle_set_btn.setObjectName("SecondaryButton")
+        self._remove_angle_set_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._remove_angle_set_btn.setFixedHeight(26)
+        self._remove_angle_set_btn.setStyleSheet("font-size: 12px; padding: 0 9px;")
+        self._remove_angle_set_btn.clicked.connect(self._on_remove_angle_set_clicked)
+        hdr_row.addWidget(self._remove_angle_set_btn)
+        sec.addLayout(hdr_row)
+
+        self._angle_sets_table = QTableWidget(0, 3, wrap)
+        self._style_summary_table(self._angle_sets_table, compact=True, selectable=True)
+
+        av_hdr = self._angle_sets_table.verticalHeader()
+        if av_hdr is not None:
+            av_hdr.setVisible(False)
+            av_hdr.setDefaultSectionSize(34)
+            av_hdr.setMinimumSectionSize(34)
+        ah_hdr = self._angle_sets_table.horizontalHeader()
+        if ah_hdr is not None:
+            ah_hdr.setFixedHeight(32)
+            ah_hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+            ah_hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+            ah_hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+
+        self._angle_sets_table.cellDoubleClicked.connect(self._on_edit_angle_set_clicked)
+        self._populate_default_angle_sets()
+        sec.addWidget(self._angle_sets_table)
+
+        note_lbl = QLabel(
+            "Двічі клікніть рядок або натисніть \"Змінити\" для редагування. Інші параметри "
+            "(маніпулятор, T₁, T₂, m, приводи) беруться з базової задачі.",
+            wrap,
+        )
+        note_lbl.setObjectName("SubText")
+        note_lbl.setWordWrap(True)
+        sec.addWidget(note_lbl)
+
+        n_cap = QLabel("Кількість гармонік n", wrap)
+        n_cap.setObjectName("FieldLabel")
+        sec.addWidget(n_cap)
+
+        n_row = QHBoxLayout()
+        n_row.setSpacing(12)
+        self._angle_n_input = IntInput(
+            min_val=1,
+            max_val=20,
+            placeholder="3",
+            alignment=Qt.AlignmentFlag.AlignLeft,
+            parent=wrap,
+        )
+        self._angle_n_input.setFixedWidth(104)
+        self._angle_n_input.set_int_value(3)
+        self._angle_n_input.valueChanged.connect(self._update_angle_n_preview)
+        n_row.addWidget(self._angle_n_input)
+
+        self._angle_z_size_lbl = QLabel("", wrap)
+        self._angle_z_size_lbl.setStyleSheet("font-size: 14px; color: #62636C;")
+        n_row.addWidget(self._angle_z_size_lbl)
+        n_row.addStretch(1)
+        sec.addLayout(n_row)
+
+        ws_box = QVBoxLayout()
+        ws_box.setContentsMargins(0, 4, 0, 0)
+        ws_box.setSpacing(3)
+
+        self._angle_warm_start_chk = StyledCheckBox("Послідовно 1 → n (Warm Start)", parent=wrap)
+        self._angle_warm_start_chk.setChecked(False)
+        ws_box.addWidget(self._angle_warm_start_chk)
+
+        ws_hint = QLabel(
+            "Кожен набір кутів пройде кроки 1 … n із передачею розв'язку (інакше старт із z̃ = 0).",
+            wrap,
+        )
+        ws_hint.setObjectName("SubText")
+        ws_hint.setWordWrap(True)
+        ws_hint.setContentsMargins(28, 0, 0, 0)
+        ws_box.addWidget(ws_hint)
+        sec.addLayout(ws_box)
+
+        self._angle_compare_drives_chk = StyledCheckBox(
+            "Порівняти з оптимізацією без пасивних приводів",
+            parent=wrap,
+        )
+        self._angle_compare_drives_chk.setChecked(False)
+        self._angle_compare_drives_chk.setEnabled(False)
+        sec.addWidget(self._angle_compare_drives_chk)
+        return wrap
+
+    def _populate_default_angle_sets(self) -> None:
+        self._angle_sets_data = [
+            AngleSetSpec(
+                label=label,
+                angles=BoundaryAngles(
+                    alpha_1_start=math.radians(a1_s),
+                    alpha_1_end=math.radians(a1_e),
+                    alpha_2_start=math.radians(a2_s),
+                    alpha_2_end=math.radians(a2_e),
+                ),
+            )
+            for label, a1_s, a1_e, a2_s, a2_e in _DEFAULT_ANGLE_SETS_DEG
+        ]
+        self._refresh_angle_sets_table(select_row=0)
+
+    def _refresh_angle_sets_table(self, select_row: Optional[int] = None) -> None:
+        tbl = self._angle_sets_table
+        prev_row = tbl.currentRow() if select_row is None else select_row
+        a1_h, a2_h = self._angle_col_headers()
+
+        tbl.blockSignals(True)
+        try:
+            tbl.setHorizontalHeaderLabels(["Назва", a1_h, a2_h])
+            self._align_table_headers(tbl, left_cols=(0, 1, 2))
+            tbl.setRowCount(len(self._angle_sets_data))
+            for row_i, spec in enumerate(self._angle_sets_data):
+                ang = spec.angles
+                vals = (
+                    spec.label,
+                    self._format_angle_pair(ang.alpha_1_start, ang.alpha_1_end),
+                    self._format_angle_pair(ang.alpha_2_start, ang.alpha_2_end),
+                )
+                for col_i, txt in enumerate(vals):
+                    item = QTableWidgetItem(txt)
+                    item.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+                    tbl.setItem(row_i, col_i, item)
+        finally:
+            tbl.blockSignals(False)
+
+        hh = tbl.horizontalHeader()
+        header_h = hh.height() if hh is not None else 32
+        rows_h = sum(tbl.rowHeight(r) for r in range(tbl.rowCount()))
+        min_body_h = 34 if tbl.rowCount() == 0 else rows_h
+        tbl.setFixedHeight(min(240, header_h + min_body_h + 2))
+
+        has_rows = len(self._angle_sets_data) > 0
+        self._edit_angle_set_btn.setEnabled(has_rows)
+        self._remove_angle_set_btn.setEnabled(has_rows)
+        if has_rows:
+            target = prev_row if 0 <= prev_row < len(self._angle_sets_data) else len(self._angle_sets_data) - 1
+            tbl.selectRow(target)
+
+    def _next_angle_set_label(self) -> str:
+        used = {s.label for s in self._angle_sets_data}
+        idx = len(self._angle_sets_data) + 1
+        while f"Набір {idx}" in used:
+            idx += 1
+        return f"Набір {idx}"
+
+    def _on_add_angle_set_clicked(self) -> None:
+        default_name = self._next_angle_set_label()
+        dlg = _AngleSetDialog(
+            angle_unit=self._angle_unit,
+            initial_label=default_name,
+            initial_angles=None,
+            title="Новий набір кутів",
+            confirm_text="Додати",
+            parent=self,
+        )
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        spec = dlg.result_spec()
+        if spec is None:
+            return
+        if not spec.label:
+            spec = AngleSetSpec(label=default_name, angles=spec.angles)
+        self._angle_sets_data.append(spec)
+        self._clear_validation()
+        self._refresh_angle_sets_table(select_row=len(self._angle_sets_data) - 1)
+        self._mark_stale("angle_sets")
+
+    def _on_edit_angle_set_clicked(self, *_args: object) -> None:
+        if not self._angle_sets_data:
+            return
+        row = self._angle_sets_table.currentRow()
+        if not (0 <= row < len(self._angle_sets_data)):
+            row = 0
+        cur = self._angle_sets_data[row]
+        dlg = _AngleSetDialog(
+            angle_unit=self._angle_unit,
+            initial_label=cur.label,
+            initial_angles=cur.angles,
+            title="Редагувати набір кутів",
+            confirm_text="Зберегти",
+            parent=self,
+        )
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        spec = dlg.result_spec()
+        if spec is None:
+            return
+        if not spec.label:
+            spec = AngleSetSpec(label=cur.label, angles=spec.angles)
+        self._angle_sets_data[row] = spec
+        self._clear_validation()
+        self._refresh_angle_sets_table(select_row=row)
+        self._mark_stale("angle_sets")
+
+    def _on_remove_angle_set_clicked(self) -> None:
+        if not self._angle_sets_data:
+            return
+        row = self._angle_sets_table.currentRow()
+        if not (0 <= row < len(self._angle_sets_data)):
+            row = len(self._angle_sets_data) - 1
+
+        spec = self._angle_sets_data[row]
+        ang = spec.angles
+        a1_txt = self._format_angle_pair(ang.alpha_1_start, ang.alpha_1_end)
+        a2_txt = self._format_angle_pair(ang.alpha_2_start, ang.alpha_2_end)
+        dlg = ConfirmDeleteDialog(
+            spec.label,
+            self.assets_dir,
+            parent=self,
+            subtitle=f"α₁: {a1_txt} · α₂: {a2_txt}\nНабір буде видалено зі списку.",
+        )
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+
+        del self._angle_sets_data[row]
+        self._refresh_angle_sets_table(select_row=min(row, len(self._angle_sets_data) - 1))
+        self._mark_stale("angle_sets")
+
+    def _collect_angle_sets(self) -> Optional[list[AngleSetSpec]]:
+        if len(self._angle_sets_data) < 2:
+            self._show_error("Для дослідження за кутами додайте щонайменше 2 набори крайових кутів.")
+            return None
+
+        specs: list[AngleSetSpec] = []
+        used_labels: set[str] = set()
+        for row_i, raw_spec in enumerate(self._angle_sets_data):
+            label = raw_spec.label.strip() or f"Набір {row_i + 1}"
+            if label in used_labels:
+                label = f"{label} ({row_i + 1})"
+            used_labels.add(label)
+            specs.append(AngleSetSpec(label=label, angles=raw_spec.angles))
+        return specs
+    
     def _build_advanced_section(self, parent: QWidget) -> CollapsibleSection:
         section = CollapsibleSection(
             "Додаткові налаштування",
@@ -867,8 +1311,10 @@ class ResearchPage(QWidget):
         return banner
 
     def _connect_stale_signals(self) -> None:
+        # Метод оптимізації впливає на "Серію за n" та "Набори кутів"
+        self._method_combo.currentIndexChanged.connect(lambda _idx: self._mark_stale("single_method"))
+
         # Параметри лише для "Серії за n"
-        self._method_combo.currentIndexChanged.connect(lambda _idx: self._mark_stale("series_n"))
         for w in self._series_n_wrap.findChildren(QLineEdit):
             w.textChanged.connect(lambda _txt: self._mark_stale("series_n"))
         for w in self._series_n_wrap.findChildren(StyledCheckBox):
@@ -880,26 +1326,37 @@ class ResearchPage(QWidget):
         for w in self._compare_methods_wrap.findChildren(StyledCheckBox):
             w.toggled.connect(lambda _chk: self._mark_stale("compare_methods"))
 
+        # Параметри лише для "Наборів кутів"
+        for w in self._angle_sets_wrap.findChildren(QLineEdit):
+            w.textChanged.connect(lambda _txt: self._mark_stale("angle_sets"))
+        for w in self._angle_sets_wrap.findChildren(StyledCheckBox):
+            w.toggled.connect(lambda _chk: self._mark_stale("angle_sets"))
+
         # Спільні додаткові налаштування
         for w in self._advanced_section.findChildren(QLineEdit):
-            w.textChanged.connect(lambda _txt: self._mark_stale("both"))
+            w.textChanged.connect(lambda _txt: self._mark_stale("all"))
 
     def _mark_stale(self, scope: str) -> None:
         if self._suppress_stale:
             return
-        if scope in ("series_n", "both") and self._last_series is not None:
+        if scope in ("series_n", "single_method", "both", "all") and self._last_series is not None:
             self._series_stale = True
-        if scope in ("compare_methods", "both") and self._last_compare is not None:
+        if scope in ("compare_methods", "both", "all") and self._last_compare is not None:
             self._compare_stale = True
+        if scope in ("angle_sets", "single_method", "both", "all") and self._last_angles is not None:
+            self._angles_stale = True
         self._sync_stale_banner()
 
     def _apply_research_mode(self, mode: str) -> None:
         self._active_mode = mode
         is_series = mode == "series_n"
-        self._method_combo.setVisible(is_series)
-        self._compare_hdr_lbl.setVisible(not is_series)
+        is_compare = mode == "compare_methods"
+        is_angles = mode == "angle_sets"
+        self._method_combo.setVisible(not is_compare)
+        self._compare_hdr_lbl.setVisible(is_compare)
         self._series_n_wrap.setVisible(is_series)
-        self._compare_methods_wrap.setVisible(not is_series)
+        self._compare_methods_wrap.setVisible(is_compare)
+        self._angle_sets_wrap.setVisible(is_angles)
         self._clear_validation()
 
     def _build_right_panel(self) -> QFrame:
@@ -961,11 +1418,14 @@ class ResearchPage(QWidget):
         # Індекс 0: порожній стан
         empty = QWidget()
         e_lay = QVBoxLayout(empty)
-        e_lay.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        e_lay.setContentsMargins(28, 24, 28, 24)
+        e_lay.addStretch(1)
         self._empty_lbl = QLabel("Оберіть базову задачу та запустіть дослідження.", empty)
-        self._empty_lbl.setStyleSheet("font-size: 16px; color: #62636C;")
+        self._empty_lbl.setStyleSheet("font-size: 15px; color: #62636C;")
+        self._empty_lbl.setWordWrap(True)
         self._empty_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         e_lay.addWidget(self._empty_lbl)
+        e_lay.addStretch(1)
         self._right_stack.addWidget(empty)
 
         # Індекс 1: вкладка "Результати" (метрики + таблиця активного експерименту)
@@ -999,13 +1459,17 @@ class ResearchPage(QWidget):
     def _has_active_data(self) -> bool:
         if self._active_mode == "series_n":
             return self._last_series is not None
-        return self._last_compare is not None
+        if self._active_mode == "compare_methods":
+            return self._last_compare is not None
+        return self._last_angles is not None
 
     def _sync_stale_banner(self) -> None:
         if self._active_mode == "series_n":
             show = self._last_series is not None and self._series_stale
-        else:
+        elif self._active_mode == "compare_methods":
             show = self._last_compare is not None and self._compare_stale
+        else:
+            show = self._last_angles is not None and self._angles_stale
         self._stale_banner_wrap.setVisible(show)
 
     def _on_research_mode_changed(self, mode: str) -> None:
@@ -1025,8 +1489,10 @@ class ResearchPage(QWidget):
             self._right_stack.setCurrentIndex(0)
             if self._active_mode == "series_n":
                 self._empty_lbl.setText("Оберіть базову задачу та запустіть серію за n.")
-            else:
+            elif self._active_mode == "compare_methods":
                 self._empty_lbl.setText("Оберіть базову задачу та запустіть порівняння методів.")
+            else:
+                self._empty_lbl.setText("Оберіть базову задачу та запустіть дослідження за наборами кутів.")
         else:
             self._right_stack.setCurrentIndex(1 if key == "results" else 2)
         self._sync_stale_banner()
@@ -1045,6 +1511,8 @@ class ResearchPage(QWidget):
             self._render_series_views(self._last_series)
         elif self._active_mode == "compare_methods" and self._last_compare is not None:
             self._render_compare_views(self._last_compare)
+        elif self._active_mode == "angle_sets" and self._last_angles is not None:
+            self._render_angle_series_views(self._last_angles)
 
         self._set_right_tab(self._active_right_tab)
         
@@ -1082,11 +1550,13 @@ class ResearchPage(QWidget):
 
         a_sym = angle_symbol(new_unit)
         v_sym = velocity_symbol(new_unit)
+        
         self._lim_a1.set_unit(a_sym)
         self._lim_a2.set_unit(a_sym)
         self._lim_da1.set_unit(v_sym)
         self._lim_da2.set_unit(v_sym)
-
+        self._angle_sets_cap_lbl.setText(f"Набори кутів ({a_sym})")
+        
         if old_unit != new_unit:
             self._suppress_stale = True
             try:
@@ -1109,13 +1579,17 @@ class ResearchPage(QWidget):
                         inp.set_value(round_angle_for_input(convert_angle(val, old_unit, new_unit), new_unit))
             finally:
                 self._suppress_stale = False
+            self._refresh_angle_sets_table()
 
         self._render_base_summary()
-        
+
         if (
-            self._active_mode == "compare_methods"
-            and self._last_compare is not None
-            and self._last_compare.setup.has_drives()
+            (
+                self._active_mode == "compare_methods"
+                and self._last_compare is not None
+                and self._last_compare.setup.has_drives()
+            )
+            or (self._active_mode == "angle_sets" and self._last_angles is not None)
         ):
             self._render_active_mode_output()
 
@@ -1187,6 +1661,7 @@ class ResearchPage(QWidget):
             n_cfg = cfg.get("n_harmonics")
             if n_cfg is not None and 1 <= int(n_cfg) <= 20:
                 self._compare_n_input.set_int_value(int(n_cfg))
+                self._angle_n_input.set_int_value(int(n_cfg))
 
             self._num_points_input.set_int_value(int(cfg.get("num_points") or 200))
             self._max_iter_input.set_int_value(int(cfg.get("max_iter") or 200))
@@ -1226,13 +1701,16 @@ class ResearchPage(QWidget):
             has_drives = self._config_has_drives(cfg)
             self._compare_drives_chk.setEnabled(has_drives)
             self._compare_drives_chk.setChecked(bool(cfg.get("compare_without_drives", False)) and has_drives)
+            self._angle_compare_drives_chk.setEnabled(has_drives)
+            self._angle_compare_drives_chk.setChecked(bool(cfg.get("compare_without_drives", False)) and has_drives)
         finally:
             self._suppress_stale = False
 
         self._render_base_summary()
         self._update_n_series_preview()
         self._update_compare_n_preview()
-        self._mark_stale("both")
+        self._update_angle_n_preview()
+        self._mark_stale("all")
 
     def _sync_multistart_fields(self) -> None:
         restarts = self._restarts_input.int_value()
@@ -1383,9 +1861,19 @@ class ResearchPage(QWidget):
         else:
             self._compare_z_size_lbl.setText(f"розмір z = {mult}n = {mult * n_val}")
 
+    def _update_angle_n_preview(self) -> None:
+        mode = str((self._base_config or {}).get("mode", "cycle"))
+        mult = 8 if mode == "cycle" else 4
+        n_val = self._angle_n_input.int_value()
+        if n_val is None or n_val < 1:
+            self._angle_z_size_lbl.setText(f"розмір z = {mult}n")
+        else:
+            self._angle_z_size_lbl.setText(f"розмір z = {mult}n = {mult * n_val}")
+
     def _clear_validation(self) -> None:
         self._error_banner.hide()
         self._error_banner.clear()
+        self._error_banner_wrap.hide()
         if self._n_series_input.property("invalid"):
             self._n_series_input.setProperty("invalid", False)
             self._n_series_input.setToolTip("")
@@ -1393,6 +1881,7 @@ class ResearchPage(QWidget):
             self._n_series_input.style().polish(self._n_series_input)
         for w in (
             self._compare_n_input,
+            self._angle_n_input,           
             self._num_points_input,
             self._max_iter_input,
             self._tol_input,
@@ -1411,6 +1900,7 @@ class ResearchPage(QWidget):
     def _show_error(self, message: str) -> None:
         self._error_banner.setText(message)
         self._error_banner.show()
+        self._error_banner_wrap.show()
 
     def _collect_base_and_solver_inputs(
         self,
@@ -1663,7 +2153,7 @@ class ResearchPage(QWidget):
                 self._show_error(n_err)
                 return
 
-            worker: Union[SeriesNWorker, MethodsCompareWorker] = SeriesNWorker(
+            worker: Union[SeriesNWorker, MethodsCompareWorker, AngleSeriesWorker] = SeriesNWorker(
                 manipulator_record=rec,
                 setup=setup,
                 n_values=n_values,
@@ -1674,7 +2164,7 @@ class ResearchPage(QWidget):
                 parent=self,
             )
             worker.completed.connect(self._on_series_completed)
-        else:
+        elif self._active_mode == "compare_methods":
             selected_methods = [
                 (m_key, m_label)
                 for m_key, m_label in _ALL_METHODS
@@ -1700,7 +2190,30 @@ class ResearchPage(QWidget):
                 parent=self,
             )
             worker.completed.connect(self._on_compare_completed)
+        else:
+            angle_specs = self._collect_angle_sets()
+            if angle_specs is None:
+                return
 
+            n_val = self._angle_n_input.int_value()
+            if n_val is None or n_val < 1 or n_val > 20:
+                self._angle_n_input.set_invalid(True, "Кількість гармонік n має бути від 1 до 20.")
+                self._show_error("Вкажіть кількість гармонік n (ціле число від 1 до 20).")
+                return
+
+            worker = AngleSeriesWorker(
+                manipulator_record=rec,
+                base_setup=setup,
+                angle_sets=angle_specs,
+                n_harmonics=n_val,
+                options=options,
+                method_name=self._method_combo.currentText(),
+                warm_start=self._angle_warm_start_chk.isChecked(),
+                compare_without_drives=self._angle_compare_drives_chk.isChecked(),
+                parent=self,
+            )
+            worker.completed.connect(self._on_angles_completed)
+            
         self._run_btn.setEnabled(False)
         self._progress_dialog = ProgressDialog(self.window())
         self._worker = worker
@@ -1766,6 +2279,21 @@ class ResearchPage(QWidget):
             f"найкращий: {best_run.method_name} ({_fmt_num(best_run.result.optimal_energy, 2)} Дж, "
             f"{change_str}) за {_fmt_duration(cmp_payload.total_elapsed_time)}",
         )
+
+    def _on_angles_completed(self, angle_series: AngleSeriesRunPayload) -> None:
+        self._cleanup_worker()
+        self._last_angles = angle_series
+        self._angles_stale = False
+        self._selected_angle_row = 0 if angle_series.entries else -1
+        self._active_right_tab = "results"
+        self._render_active_mode_output()
+
+        if angle_series.entries:
+            self.toastRequested.emit(
+                "Дослідження за кутами завершено",
+                f"наборів: {len(angle_series.entries)} · n = {angle_series.n_harmonics} · "
+                f"за {_fmt_duration(angle_series.total_elapsed_time)}",
+            )
 
     def _on_worker_cancelled(self) -> None:
         self._cleanup_worker()
@@ -2301,49 +2829,6 @@ class ResearchPage(QWidget):
 
         return wrap
     
-    @staticmethod
-    def _format_compare_iter_tooltip(
-        cmp_payload: MethodsComparePayload,
-        run: OptimizationRunPayload,
-    ) -> str:
-        res = run.result
-        max_iter = run.options.max_iter
-        warm_it = getattr(res, "warm_iterations", 0)
-        main_it = max(0, res.iterations - warm_it)
-        lines: list[str] = []
-
-        if cmp_payload.warm_start:
-            lines.append(
-                f"Сума ітерацій за кроками n = 1…{cmp_payload.n_harmonics}: {_fmt_int(res.iterations)}"
-            )
-            if warm_it > 0:
-                lines.append(
-                    f"Зокрема попередній підбір приводів: {_fmt_int(warm_it)}, "
-                    f"основна оптимізація: {_fmt_int(main_it)}"
-                )
-            lines.append(f"Ліміт max_iter = {_fmt_int(max_iter)} діє на кожен окремий крок n")
-        else:
-            if warm_it > 0:
-                lines.append(
-                    f"Разом {_fmt_int(res.iterations)} ітер.: попередній підбір приводів {_fmt_int(warm_it)} "
-                    f"+ основна оптимізація {_fmt_int(main_it)}"
-                )
-            else:
-                lines.append(f"Основна оптимізація: {_fmt_int(res.iterations)} ітер.")
-
-            if res.starts > 1:
-                lines.append(
-                    f"Сума за {res.starts} стартами (ліміт max_iter = {_fmt_int(max_iter)} на кожен старт)"
-                )
-            else:
-                lines.append(
-                    f"Ліміт max_iter = {_fmt_int(max_iter)} діє лише на основну оптимізацію"
-                )
-
-        if not res.converged:
-            lines.append("* Досягнуто ліміт max_iter на основному етапі")
-        return "\n".join(lines)
-
     def _render_compare_views(self, cmp_payload: MethodsComparePayload) -> None:
         host = self._results_container
         lay = self._results_layout
@@ -2435,7 +2920,9 @@ class ResearchPage(QWidget):
         header_h = h_hdr.height() if h_hdr is not None else 36
         rows_h = sum(table.rowHeight(r) for r in range(table.rowCount()))
         table.setFixedHeight(header_h + rows_h + 2)
-        
+        table.selectRow(self._selected_compare_row)
+        table.cellClicked.connect(self._on_compare_row_clicked)
+        table.cellDoubleClicked.connect(self._on_compare_row_double_clicked)
         lay.addWidget(table)
 
         has_limit = any(not r.result.converged for r in cmp_payload.runs)
@@ -2563,6 +3050,260 @@ class ResearchPage(QWidget):
         self.openInCalculationRequested.emit(self._last_compare.runs[self._selected_compare_row])
 
     # ------------------------------------------------------------------
+    # Рендеринг режиму "Набори кутів" (вкладка Результати + вкладка Графіки)
+    # ------------------------------------------------------------------
+    def _render_angle_series_views(self, angle_series: AngleSeriesRunPayload) -> None:
+        host = self._results_container
+        lay = self._results_layout
+        entries = angle_series.entries
+        if not entries:
+            return
+
+        title = QLabel("Дослідження за наборами кутів", host)
+        title.setObjectName("PageTitle")
+        title.setWordWrap(True)
+        lay.addWidget(title)
+
+        setup = angle_series.base_setup
+        is_vertical = setup.get_g() > 0.0
+        has_nd = all(e.run.active_only_result is not None for e in entries)
+        mode_names = {"cycle": "Повний цикл", "phase1": "Лише фаза 1", "phase2": "Лише фаза 2"}
+        line1 = [
+            angle_series.manipulator_record.name,
+            mode_names.get(setup.mode, setup.mode),
+        ]
+        if not is_vertical:
+            line1.append("горизонтальна (g = 0)")
+        elif setup.has_drives():
+            d_names = [nm for flg, nm in ((setup.drive_1 is not None, "O₁"), (setup.drive_2 is not None, "O₂")) if flg]
+            line1.append(f"приводи: {', '.join(d_names)}")
+
+        line2 = [
+            angle_series.method_name,
+            f"n = {angle_series.n_harmonics}",
+            "Warm Start (1 → n)" if angle_series.warm_start else "старт із нуля (z̃ = 0)",
+        ]
+        if angle_series.options.restarts > 0:
+            line2.append(f"мультистарт +{angle_series.options.restarts}")
+        line2.append(f"разом {_fmt_duration(angle_series.total_elapsed_time)}")
+
+        meta = QLabel(" · ".join(line1) + "\n" + " · ".join(line2), host)
+        meta.setObjectName("SubText")
+        meta.setWordWrap(True)
+        lay.addWidget(meta)
+
+        # Головна таблиця результатів (із колонками α₁ та α₂ замість назви)
+        a_sym = angle_symbol(self._angle_unit)
+        a1_hdr, a2_hdr = self._angle_col_headers()
+        if has_nd:
+            headers = [a1_hdr, a2_hdr, "E₀", "E*", "Без пр."]
+            if is_vertical:
+                headers.append("|ΔV|")
+        else:
+            headers = [a1_hdr, a2_hdr, "E₀, Дж", "E*, Дж"]
+            if is_vertical:
+                headers.append("|ΔV|, Дж")
+        headers.extend(["Зміна", "Час"])
+
+        table = QTableWidget(len(entries), len(headers), host)
+        table.setHorizontalHeaderLabels(headers)
+        self._align_table_headers(table, left_cols=(0, 1))
+        self._style_summary_table(table, compact=True)
+
+        v_hdr = table.verticalHeader()
+        if v_hdr is not None:
+            v_hdr.setVisible(False)
+            v_hdr.setDefaultSectionSize(38)
+            v_hdr.setMinimumSectionSize(38)
+        h_hdr = table.horizontalHeader()
+        if h_hdr is not None:
+            h_hdr.setFixedHeight(34)
+            for c_i in range(len(headers)):
+                mode = (
+                    QHeaderView.ResizeMode.Stretch
+                    if c_i in (0, 1)
+                    else QHeaderView.ResizeMode.ResizeToContents
+                )
+                h_hdr.setSectionResizeMode(c_i, mode)
+
+        for row_i, entry in enumerate(entries):
+            ang = entry.angles
+            e0 = entry.run.baseline.optimal_energy
+            res = entry.run.result
+            e1 = res.optimal_energy
+
+            vals = [
+                self._format_angle_pair(ang.alpha_1_start, ang.alpha_1_end, compact=True),
+                self._format_angle_pair(ang.alpha_2_start, ang.alpha_2_end, compact=True),
+                _fmt_num(e0, 2),
+                _fmt_num(e1, 2),
+            ]
+            if has_nd and entry.run.active_only_result is not None:
+                vals.append(_fmt_num(entry.run.active_only_result.optimal_energy, 2))
+            if is_vertical:
+                vals.append(_fmt_num(entry.delta_v_bound, 2))
+            vals.extend(
+                [
+                    _fmt_change_pct(e0, e1),
+                    _fmt_duration(res.elapsed_time),
+                ]
+            )
+
+            for col_i, text in enumerate(vals):
+                item = QTableWidgetItem(text)
+                align = Qt.AlignmentFlag.AlignLeft if col_i in (0, 1) else Qt.AlignmentFlag.AlignRight
+                item.setTextAlignment(align | Qt.AlignmentFlag.AlignVCenter)
+                table.setItem(row_i, col_i, item)
+
+        header_h = h_hdr.height() if h_hdr is not None else 34
+        rows_h = sum(table.rowHeight(r) for r in range(table.rowCount()))
+        table.setFixedHeight(header_h + rows_h + 2)
+        if not (0 <= self._selected_angle_row < len(entries)):
+            self._selected_angle_row = 0
+        table.selectRow(self._selected_angle_row)
+        table.cellClicked.connect(self._on_angle_row_clicked)
+        table.cellDoubleClicked.connect(self._on_angle_row_double_clicked)
+        lay.addWidget(table)
+
+        cur_entry = entries[self._selected_angle_row]
+        lay.addLayout(
+            self._build_action_row(host, cur_entry.label, self._open_selected_angle_in_calculation)
+        )
+
+        # Пояснення межі |ΔV|
+        if is_vertical:
+            if setup.has_drives():
+                dv_note = (
+                    "|ΔV| — теоретична нижня межа витрат енергії без пасивних приводів "
+                    "(сума |ΔV| за активними фазами). Із пасивними приводами можливе E* < |ΔV|."
+                )
+            else:
+                dv_note = (
+                    "|ΔV| — теоретична нижня межа витрат енергії без пасивних приводів "
+                    "(сума |ΔV| за активними фазами). Наближення E* до |ΔV| означає вихід на фізичну межу."
+                )
+        else:
+            dv_note = "У горизонтальній площині (g = 0) потенціальна енергія не змінюється (|ΔV| = 0)."
+        dv_lbl = QLabel(dv_note, host)
+        dv_lbl.setObjectName("SubText")
+        dv_lbl.setWordWrap(True)
+        lay.addWidget(dv_lbl)
+
+        # Якщо активні пасивні приводи — показуємо знайдені (c, θ, k) для кожного набору кутів
+        has_d1 = setup.drive_1 is not None
+        has_d2 = setup.drive_2 is not None
+        if has_d1 or has_d2:
+            lay.addSpacing(4)
+            drv_title = QLabel("Знайдені параметри пасивних приводів", host)
+            drv_title.setObjectName("SectionTitle")
+            lay.addWidget(drv_title)
+
+            drv_headers = ["Набір"]
+            if has_d1:
+                drv_headers.extend(["c₁", f"θ₁ ({a_sym})", "k₁"])
+            if has_d2:
+                drv_headers.extend(["c₂", f"θ₂ ({a_sym})", "k₂"])
+
+            drv_table = QTableWidget(len(entries), len(drv_headers), host)
+            drv_table.setHorizontalHeaderLabels(drv_headers)
+            self._align_table_headers(drv_table, left_cols=(0,))
+            self._style_summary_table(drv_table, compact=True, selectable=False)
+
+            pv_hdr = drv_table.verticalHeader()
+            if pv_hdr is not None:
+                pv_hdr.setVisible(False)
+                pv_hdr.setDefaultSectionSize(34)
+                pv_hdr.setMinimumSectionSize(34)
+            ph_hdr = drv_table.horizontalHeader()
+            if ph_hdr is not None:
+                ph_hdr.setFixedHeight(32)
+                for c_i in range(len(drv_headers)):
+                    mode = (
+                        QHeaderView.ResizeMode.ResizeToContents
+                        if c_i == 0
+                        else QHeaderView.ResizeMode.Stretch
+                    )
+                    ph_hdr.setSectionResizeMode(c_i, mode)
+
+            for row_i, entry in enumerate(entries):
+                d1, d2 = entry.run.result.drive_1, entry.run.result.drive_2
+                row_vals = [entry.label]
+                if has_d1:
+                    row_vals.extend(
+                        [
+                            _fmt_num(d1.c, 2),
+                            format_angle_value(d1.theta, self._angle_unit, decimals_deg=1, decimals_rad=2),
+                            _fmt_num(d1.k, 2),
+                        ]
+                    )
+                if has_d2:
+                    row_vals.extend(
+                        [
+                            _fmt_num(d2.c, 2),
+                            format_angle_value(d2.theta, self._angle_unit, decimals_deg=1, decimals_rad=2),
+                            _fmt_num(d2.k, 2),
+                        ]
+                    )
+                for col_i, text in enumerate(row_vals):
+                    item = QTableWidgetItem(text)
+                    align = Qt.AlignmentFlag.AlignLeft if col_i == 0 else Qt.AlignmentFlag.AlignRight
+                    item.setTextAlignment(align | Qt.AlignmentFlag.AlignVCenter)
+                    drv_table.setItem(row_i, col_i, item)
+
+            p_hh = ph_hdr.height() if ph_hdr is not None else 32
+            p_rh = sum(drv_table.rowHeight(r) for r in range(drv_table.rowCount()))
+            drv_table.setFixedHeight(p_hh + p_rh + 2)
+            lay.addWidget(drv_table)
+
+        lay.addStretch(1)
+
+        # Вкладка "Графіки"
+        stem = self._default_angles_stem(angle_series)
+        fn_e, fig_e = build_angle_series_figure(angle_series)
+        card_e = PlotCard(
+            title="Енерговитрати та |ΔV|" if is_vertical else "Енерговитрати за наборами кутів",
+            figure=fig_e,
+            assets_dir=self.assets_dir,
+            default_filename=f"{stem}_{fn_e}",
+            emphasized=True,
+            parent=self._plots_container,
+        )
+        self._active_plot_cards.append(card_e)
+        self._plots_layout.addWidget(card_e)
+
+        fn_eff, fig_eff = build_angle_series_efficiency_figure(angle_series)
+        card_eff = PlotCard(
+            title="Економія та наближення до |ΔV|" if is_vertical else "Економія та час оптимізації",
+            figure=fig_eff,
+            assets_dir=self.assets_dir,
+            default_filename=f"{stem}_{fn_eff}",
+            emphasized=False,
+            parent=self._plots_container,
+        )
+        self._active_plot_cards.append(card_eff)
+        self._plots_layout.addWidget(card_eff)
+        self._plots_layout.addStretch(1)
+
+    def _on_angle_row_clicked(self, row: int, _col: int) -> None:
+        if self._last_angles is None or not (0 <= row < len(self._last_angles.entries)):
+            return
+        self._selected_angle_row = row
+        if self._selected_hint_lbl is not None:
+            entry = self._last_angles.entries[row]
+            self._selected_hint_lbl.setText(
+                f"Обрано: <b>{entry.label}</b> · подвійний клік — деталі"
+            )
+
+    def _on_angle_row_double_clicked(self, row: int, _col: int) -> None:
+        self._on_angle_row_clicked(row, _col)
+        self._open_selected_angle_in_calculation()
+
+    def _open_selected_angle_in_calculation(self) -> None:
+        if self._last_angles is None or not (0 <= self._selected_angle_row < len(self._last_angles.entries)):
+            return
+        self.openInCalculationRequested.emit(self._last_angles.entries[self._selected_angle_row].run)
+
+    # ------------------------------------------------------------------
     # Експорт результатів дослідження
     # ------------------------------------------------------------------
     def _default_series_stem(self, series: SeriesNRunPayload) -> str:
@@ -2574,6 +3315,11 @@ class ResearchPage(QWidget):
         raw_name = cmp_payload.manipulator_record.name.strip() or "manipulator"
         safe = re.sub(r"[^\w\-]+", "_", raw_name, flags=re.UNICODE).strip("_")
         return f"{safe}_{cmp_payload.setup.mode}_n{cmp_payload.n_harmonics}_methods"
+
+    def _default_angles_stem(self, angle_series: AngleSeriesRunPayload) -> str:
+        raw_name = angle_series.manipulator_record.name.strip() or "manipulator"
+        safe = re.sub(r"[^\w\-]+", "_", raw_name, flags=re.UNICODE).strip("_")
+        return f"{safe}_{angle_series.base_setup.mode}_n{angle_series.n_harmonics}_angles"
 
     def _on_export_clicked(self) -> None:
         if not self._has_active_data():
@@ -2595,14 +3341,21 @@ class ResearchPage(QWidget):
                 act_txt.triggered.connect(self._export_series_txt)
             if act_csv is not None:
                 act_csv.triggered.connect(self._export_series_csv)
-        else:
+        elif self._active_mode == "compare_methods":
             act_txt = menu.addAction("Зберегти звіт порівняння методів (.txt)")
             act_csv = menu.addAction("Зберегти таблицю порівняння (.csv)")
             if act_txt is not None:
                 act_txt.triggered.connect(self._export_compare_txt)
             if act_csv is not None:
                 act_csv.triggered.connect(self._export_compare_csv)
-
+        else:
+            act_txt = menu.addAction("Зберегти звіт за наборами кутів (.txt)")
+            act_csv = menu.addAction("Зберегти таблицю наборів кутів (.csv)")
+            if act_txt is not None:
+                act_txt.triggered.connect(self._export_angles_txt)
+            if act_csv is not None:
+                act_csv.triggered.connect(self._export_angles_csv)
+                
         menu.adjustSize()
         menu_w = menu.sizeHint().width()
         bottom_right = self._export_btn.mapToGlobal(self._export_btn.rect().bottomRight())
@@ -2669,6 +3422,38 @@ class ResearchPage(QWidget):
         try:
             export_methods_compare_csv(self._last_compare, Path(filepath), angle_unit=self._angle_unit)
             self.toastRequested.emit("Таблицю порівняння збережено", Path(filepath).name)
+        except Exception as exc:
+            self._show_error(f"Помилка збереження CSV: {exc}")
+    
+    def _export_angles_txt(self) -> None:
+        if self._last_angles is None:
+            return
+        default_name = f"{self._default_angles_stem(self._last_angles)}_summary.txt"
+        path_str, _ = QFileDialog.getSaveFileName(
+            self, "Зберегти звіт за наборами кутів", default_name, "Текстові файли (*.txt)"
+        )
+        if not path_str:
+            return
+        try:
+            export_angle_series_txt(Path(path_str), self._last_angles, angle_unit=self._angle_unit)
+            self.toastRequested.emit("Звіт за кутами збережено", Path(path_str).name)
+        except Exception as exc:
+            self._show_error(f"Помилка збереження TXT: {exc}")
+
+    def _export_angles_csv(self) -> None:
+        if self._last_angles is None:
+            return
+        default_name = f"{self._default_angles_stem(self._last_angles)}_summary.csv"
+        filepath, _ = QFileDialog.getSaveFileName(
+            self, "Зберегти таблицю наборів кутів у CSV", default_name, "CSV файли (*.csv)"
+        )
+        if not filepath:
+            return
+        if not filepath.lower().endswith(".csv"):
+            filepath += ".csv"
+        try:
+            export_angle_series_csv(self._last_angles, Path(filepath), angle_unit=self._angle_unit)
+            self.toastRequested.emit("Таблицю наборів кутів збережено", Path(filepath).name)
         except Exception as exc:
             self._show_error(f"Помилка збереження CSV: {exc}")
             

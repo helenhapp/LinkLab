@@ -13,7 +13,12 @@ from dynamics import ReducedCoefficients, active_torques, drive_torques
 from kinematics import compute_link_kinematics
 from models import ExperimentResult, ExperimentSetup, ManipulatorParams, PhaseHarmonics, PhaseSpec
 from ui.tokens import TEAL
-from ui.worker import MethodsComparePayload, OptimizationRunPayload, SeriesNRunPayload
+from ui.worker import (
+    AngleSeriesRunPayload,
+    MethodsComparePayload,
+    OptimizationRunPayload,
+    SeriesNRunPayload,
+)
 from ui.angle_units import ANGLE_DEG, ANGLE_RAD, angle_symbol, normalize_angle_unit, velocity_symbol
 
 # Палітра графіків LinkLab
@@ -1403,3 +1408,339 @@ def build_methods_convergence_figure(
 
     _place_top_legend(ax_leg, [ax], ncol=2)
     return "methods_convergence.png", fig
+
+
+def build_angle_series_figure(
+    angle_series: AngleSeriesRunPayload,
+    fig: Optional[Figure] = None,
+) -> tuple[str, Figure]:
+    """Будує групову діаграму витрат енергії E₀, E* та нижньої межі |ΔV| за наборами кутів."""
+    if fig is None:
+        fig = Figure(figsize=(5.6, 3.85), dpi=100, facecolor="#FFFFFF", layout="constrained")
+    else:
+        fig.clear()
+
+    entries = angle_series.entries
+    has_no_drives = bool(entries) and all(e.run.active_only_result is not None for e in entries)
+    is_vertical = angle_series.base_setup.get_g() > 0.0
+    show_delta_v = is_vertical and any(e.delta_v_bound > 1e-9 for e in entries)
+
+    n_leg_items = 2 + int(has_no_drives) + int(show_delta_v)
+    leg_ratio = 0.25 if n_leg_items > 2 else 0.20
+
+    gs = fig.add_gridspec(2, 1, height_ratios=[leg_ratio, 1.0])
+    ax_leg = fig.add_subplot(gs[0])
+    ax = fig.add_subplot(gs[1])
+
+    labels = [e.label for e in entries]
+    e_before = [float(e.run.baseline.optimal_energy) for e in entries]
+    e_after = [float(e.run.result.optimal_energy) for e in entries]
+    e_nd = (
+        [float(e.run.active_only_result.optimal_energy) for e in entries if e.run.active_only_result is not None]
+        if has_no_drives
+        else []
+    )
+    delta_vs = [float(e.delta_v_bound) for e in entries]
+
+    n_sets = len(entries)
+    x_pos = np.arange(n_sets, dtype=float)
+    has_drives = angle_series.base_setup.has_drives()
+    base_label = "Без приводів, z = 0" if has_drives else "До оптимізації, z = 0"
+
+    title_sfx = " (g = 0, |ΔV| = 0)" if not is_vertical else ""
+    _style_cli_axis(
+        ax,
+        "Набір крайових кутів",
+        "Витрати енергії E, Дж",
+        f"Енерговитрати за наборами кутів (n = {angle_series.n_harmonics}){title_sfx}",
+    )
+
+    if has_no_drives:
+        bar_w = 0.25
+        offset_before = -bar_w
+        offset_nd = 0.0
+        offset_after = bar_w
+        group_half = 1.65 * bar_w
+    else:
+        bar_w = 0.34
+        offset_before = -bar_w / 2.0
+        offset_nd = 0.0
+        offset_after = bar_w / 2.0
+        group_half = 1.15 * bar_w
+
+    bars_before = ax.bar(
+        x_pos + offset_before,
+        e_before,
+        width=bar_w,
+        color="#CBD5E1",
+        edgecolor="#64748B",
+        linewidth=0.85,
+        label=base_label,
+        zorder=3,
+    )
+
+    if has_no_drives:
+        ax.bar(
+            x_pos + offset_nd,
+            e_nd,
+            width=bar_w,
+            color="#E2A8B5",
+            edgecolor=COLOR_NO_DRIVES,
+            linewidth=0.85,
+            label="Без приводів E*",
+            zorder=3,
+        )
+
+    after_x = x_pos + offset_after
+
+    bars_after = ax.bar(
+        after_x,
+        e_after,
+        width=bar_w,
+        color=TEAL["links"],
+        edgecolor="#005F57",
+        linewidth=0.9,
+        label="Після оптимізації E*",
+        zorder=4,
+    )
+
+    if show_delta_v:
+        labeled_dv = False
+        for i, dv in enumerate(delta_vs):
+            if dv <= 1e-9:
+                continue
+            x0 = x_pos[i] - group_half
+            x1 = x_pos[i] + group_half
+            lbl = "Нижня межа |ΔV| (без приводів)" if not labeled_dv else None
+            labeled_dv = True
+            ax.plot(
+                [x0, x1],
+                [dv, dv],
+                color=COLOR_VELOCITY,
+                linestyle="--",
+                linewidth=2.0,
+                marker="|",
+                markersize=7.0,
+                markeredgewidth=1.8,
+                label=lbl,
+                zorder=6,
+            )
+
+    all_vals = [*e_before, *e_after, *e_nd, *(delta_vs if show_delta_v else [])]
+    y_max = max(all_vals) if all_vals else 1.0
+    ax.set_ylim(0.0, y_max * 1.22 if y_max > 0 else 1.0)
+    ax.set_xticks(x_pos)
+
+    use_rot = n_sets > 4 or any(len(lbl) > 12 for lbl in labels)
+    ax.set_xticklabels(
+        labels,
+        fontsize=8.0 if use_rot else 8.8,
+        fontweight="semibold",
+        rotation=18 if use_rot else 0,
+        ha="right" if use_rot else "center",
+    )
+
+    val_fs = 7.4 if n_sets > 4 or has_no_drives else 8.0
+    for bar, val in zip(bars_after, e_after):
+        ax.annotate(
+            f"{val:.1f}" if n_sets > 5 else f"{val:.2f}",
+            (bar.get_x() + bar.get_width() / 2.0, val),
+            xytext=(0, 4),
+            textcoords="offset points",
+            ha="center",
+            va="bottom",
+            fontsize=val_fs,
+            fontweight="bold",
+            color=TEAL["links"],
+            zorder=7,
+        )
+
+    if n_sets <= 5 and not has_no_drives:
+        for bar, val in zip(bars_before, e_before):
+            ax.annotate(
+                f"{val:.1f}" if n_sets > 4 else f"{val:.2f}",
+                (bar.get_x() + bar.get_width() / 2.0, val),
+                xytext=(0, 4),
+                textcoords="offset points",
+                ha="center",
+                va="bottom",
+                fontsize=val_fs - 0.3,
+                color="#475569",
+                zorder=7,
+            )
+
+    _place_top_legend(ax_leg, [ax], ncol=2)
+    return "angles_compare_energy.png", fig
+
+
+def build_angle_series_efficiency_figure(
+    angle_series: AngleSeriesRunPayload,
+    fig: Optional[Figure] = None,
+) -> tuple[str, Figure]:
+    """Парний графік: зниження енергії (%) і відношення E*/|ΔV| (або час при |ΔV| = 0)."""
+    if fig is None:
+        fig = Figure(figsize=(5.6, 3.35), dpi=100, facecolor="#FFFFFF", layout="constrained")
+    else:
+        fig.clear()
+
+    axes = fig.subplots(1, 2)
+    entries = angle_series.entries
+    labels = [e.label for e in entries]
+    n_sets = len(entries)
+    x_pos = np.arange(n_sets, dtype=float)
+    use_rot = n_sets > 3 or any(len(lbl) > 10 for lbl in labels)
+
+    # Ліва панель: економія енергії, %
+    savings: list[float] = []
+    for e in entries:
+        e0 = float(e.run.baseline.optimal_energy)
+        e1 = float(e.run.result.optimal_energy)
+        sav = ((e0 - e1) / e0 * 100.0) if e0 > 1e-12 else 0.0
+        savings.append(sav)
+
+    best_sav_i = max(range(n_sets), key=lambda i: savings[i]) if n_sets else 0
+    sav_colors = [TEAL["links"] if i == best_sav_i else "#9CD8D0" for i in range(n_sets)]
+
+    ax_left = axes[0]
+    _style_cli_axis(ax_left, "Набір кутів", "Зниження енергії, %", "Економія відносно z = 0")
+    bars_l = ax_left.bar(
+        x_pos,
+        savings,
+        width=0.52,
+        color=sav_colors,
+        edgecolor="#006A60",
+        linewidth=0.85,
+        zorder=3,
+    )
+    sav_min = min(0.0, *(savings or [0.0]))
+    sav_max = max(10.0, *(savings or [10.0]))
+    ax_left.set_ylim(sav_min * 1.15, sav_max * 1.24)
+    ax_left.axhline(0.0, color="#6B7280", linewidth=0.75, zorder=2)
+    ax_left.set_xticks(x_pos)
+    ax_left.set_xticklabels(
+        labels,
+        fontsize=7.6 if use_rot else 8.2,
+        fontweight="semibold",
+        rotation=20 if use_rot else 0,
+        ha="right" if use_rot else "center",
+    )
+    for i, (bar, v) in enumerate(zip(bars_l, savings)):
+        y_off = 4 if v >= 0 else -11
+        ax_left.annotate(
+            f"{v:.0f}%",
+            (bar.get_x() + bar.get_width() / 2.0, v),
+            xytext=(0, y_off),
+            textcoords="offset points",
+            ha="center",
+            va="bottom" if v >= 0 else "top",
+            fontsize=7.6,
+            fontweight="bold" if i == best_sav_i else "normal",
+            color=TEAL["links"] if i == best_sav_i else "#333640",
+            zorder=5,
+        )
+
+    # Права панель: E* / |ΔV| (якщо є |ΔV| > 0) або час виконання (якщо g = 0 / всі ΔV = 0)
+    ax_right = axes[1]
+    is_vertical = angle_series.base_setup.get_g() > 0.0
+    valid_ratios = [
+        (i, float(e.run.result.optimal_energy) / float(e.delta_v_bound))
+        for i, e in enumerate(entries)
+        if e.delta_v_bound > 1e-6
+    ]
+
+    if is_vertical and valid_ratios:
+        _style_cli_axis(ax_right, "Набір кутів", "Відношення E* / |ΔV|", "Наближення до межі |ΔV|")
+        ax_right.axhline(1.0, color=COLOR_VELOCITY, linestyle="--", linewidth=1.4, zorder=2)
+
+        ratio_map = dict(valid_ratios)
+        max_r = max(1.15, *(r for _, r in valid_ratios))
+        ax_right.set_ylim(0.0, max_r * 1.24)
+
+        for i in range(n_sets):
+            if i not in ratio_map:
+                ax_right.annotate(
+                    "ΔV = 0",
+                    (x_pos[i], 0.0),
+                    xytext=(0, 6),
+                    textcoords="offset points",
+                    ha="center",
+                    va="bottom",
+                    fontsize=7.4,
+                    color="#64748B",
+                    zorder=5,
+                )
+                continue
+            r_val = ratio_map[i]
+            below_bound = r_val < 1.0 - 1e-6
+            bar_col = COLOR_TORQUE_AFTER if below_bound else "#86CDC3"
+            edge_col = "#0A365C" if below_bound else "#006A60"
+            bar_r = ax_right.bar(
+                [x_pos[i]],
+                [r_val],
+                width=0.52,
+                color=bar_col,
+                edgecolor=edge_col,
+                linewidth=0.85,
+                zorder=3,
+            )[0]
+            ax_right.annotate(
+                f"{r_val:.2f}×",
+                (bar_r.get_x() + bar_r.get_width() / 2.0, r_val),
+                xytext=(0, 4),
+                textcoords="offset points",
+                ha="center",
+                va="bottom",
+                fontsize=7.6,
+                fontweight="bold" if below_bound else "normal",
+                color=COLOR_TORQUE_AFTER if below_bound else "#333640",
+                zorder=5,
+            )
+
+        ax_right.set_xlim(-0.55, n_sets - 0.45)
+        ax_right.set_xticks(x_pos)
+        ax_right.set_xticklabels(
+            labels,
+            fontsize=7.6 if use_rot else 8.2,
+            fontweight="semibold",
+            rotation=20 if use_rot else 0,
+            ha="right" if use_rot else "center",
+        )
+    else:
+        times = [float(e.run.result.elapsed_time) for e in entries]
+        best_t_i = min(range(n_sets), key=lambda i: times[i]) if n_sets else 0
+        t_colors = [TEAL["links"] if i == best_t_i else "#9CD8D0" for i in range(n_sets)]
+        _style_cli_axis(ax_right, "Набір кутів", "Час виконання, с", "Час оптимізації")
+        bars_r = ax_right.bar(
+            x_pos,
+            times,
+            width=0.52,
+            color=t_colors,
+            edgecolor="#006A60",
+            linewidth=0.85,
+            zorder=3,
+        )
+        t_max = max(times) if times else 1.0
+        ax_right.set_ylim(0.0, t_max * 1.24 if t_max > 0 else 1.0)
+        ax_right.set_xticks(x_pos)
+        ax_right.set_xticklabels(
+            labels,
+            fontsize=7.6 if use_rot else 8.2,
+            fontweight="semibold",
+            rotation=20 if use_rot else 0,
+            ha="right" if use_rot else "center",
+        )
+        for i, (bar, v) in enumerate(zip(bars_r, times)):
+            ax_right.annotate(
+                _fmt_time_short(v),
+                (bar.get_x() + bar.get_width() / 2.0, v),
+                xytext=(0, 4),
+                textcoords="offset points",
+                ha="center",
+                va="bottom",
+                fontsize=7.5,
+                fontweight="bold" if i == best_t_i else "normal",
+                color=TEAL["links"] if i == best_t_i else "#333640",
+                zorder=5,
+            )
+
+    return "angles_compare_efficiency.png", fig

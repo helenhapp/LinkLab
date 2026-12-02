@@ -187,23 +187,30 @@ class ProgressDialog(QWidget):
         
         
 class ConfirmDeleteDialog(_CardDialog):
-    """Оранжеве підтвердження видалення маніпулятора."""
+    """Оранжеве підтвердження видалення елемента."""
 
-    def __init__(self, manipulator_name: str, assets_dir: Path, parent: Optional[QWidget] = None):
+    def __init__(
+        self,
+        manipulator_name: str,
+        assets_dir: Path,
+        parent: Optional[QWidget] = None,
+        subtitle: str = "Маніпулятор буде видалено.\nЦю дію не можна скасувати.",
+    ):
         super().__init__(danger=True, parent=parent)
 
         icon_lbl = QLabel(self.card)
         icon_lbl.setPixmap(render_svg_pixmap(assets_dir / "icons" / "alert-triangle.svg", 38, DANGER["solid"]))
         self.card_layout.addWidget(icon_lbl, 0, Qt.AlignmentFlag.AlignHCenter)
 
-        title = QLabel(f"Видалити \"{manipulator_name}\"?", self.card)
+        title = QLabel(f'Видалити "{manipulator_name}"?', self.card)
         title.setObjectName("SectionTitle")
         title.setWordWrap(True)
         title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.card_layout.addWidget(title)
 
-        sub = QLabel("Маніпулятор буде видалено.\nЦю дію не можна скасувати.", self.card)
+        sub = QLabel(subtitle, self.card)
         sub.setObjectName("SubText")
+        sub.setWordWrap(True)
         sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.card_layout.addWidget(sub)
 

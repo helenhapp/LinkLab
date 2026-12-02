@@ -18,7 +18,12 @@ from ui.plotting_gui import (
     find_series_n_plateau_index,
     series_n_effective_costs,
 )
-from ui.worker import MethodsComparePayload, OptimizationRunPayload, SeriesNRunPayload
+from ui.worker import (
+    AngleSeriesRunPayload,
+    MethodsComparePayload,
+    OptimizationRunPayload,
+    SeriesNRunPayload,
+)
 
 from ui.angle_units import (
     ANGLE_DEG,
@@ -983,4 +988,194 @@ def export_methods_compare_csv(
             if has_d2:
                 row.extend([f"{res.drive_2.c:.6f}", f"{res.drive_2.theta * scale:.6f}", f"{res.drive_2.k:.6f}"])
             writer.writerow(row)
-            
+
+
+def export_angle_series_txt(
+    filepath: Path,
+    angle_series: AngleSeriesRunPayload,
+    angle_unit: str = ANGLE_DEG,
+) -> None:
+    """Експортує зведений текстовий звіт дослідження за наборами крайових кутів."""
+    unit = normalize_angle_unit(angle_unit)
+    a_sym = angle_symbol(unit)
+    setup = angle_series.base_setup
+    op = setup.operation
+    rec = angle_series.manipulator_record
+    is_vertical = setup.get_g() > 0.0
+    has_nd = any(e.run.active_only_result is not None for e in angle_series.entries)
+
+    mode_names = {"cycle": "Повний цикл", "phase1": "Лише фаза 1", "phase2": "Лише фаза 2"}
+    ws_text = "Warm Start (1 -> n)" if angle_series.warm_start else "старт з нуля (z = 0)"
+
+    lines: list[str] = [
+        "LinkLab — Зведений звіт дослідження за наборами крайових кутів",
+        "=" * 92,
+        f"Дата формування: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
+        f"Маніпулятор: {rec.name} (l1={rec.link_1_length} м, l2={rec.link_2_length} м)",
+        f"Тип руху: {mode_names.get(setup.mode, setup.mode)} "
+        f"({'горизонтальна, g = 0' if op.g == 0 else f'вертикальна, g = {op.g:g}'}) | "
+        f"Метод: {angle_series.method_name} | n = {angle_series.n_harmonics} | {ws_text}",
+        f"Чисельні параметри: точок сітки = {setup.num_points}, "
+        f"макс. ітерацій = {angle_series.options.max_iter}, tol = {angle_series.options.epsilon:g}, "
+        f"мультистарт = +{angle_series.options.restarts}",
+        f"Загальний час виконання: {angle_series.total_elapsed_time:.2f} с",
+        "",
+        f"ЗВЕДЕНА ТАБЛИЦЯ РЕЗУЛЬТАТІВ (кути у {a_sym})",
+        "-" * 92,
+    ]
+
+    hdr_parts = [f"{'Набір':<14}", f"{'alpha_1':<15}", f"{'alpha_2':<15}", f"{'E0, Дж':>9}", f"{'E*, Дж':>9}"]
+    if has_nd:
+        hdr_parts.append(f"{'Без прив.':>9}")
+    if is_vertical:
+        hdr_parts.extend([f"{'|dV|, Дж':>9}", f"{'E*/|dV|':>8}"])
+    hdr_parts.extend([f"{'Зміна':>8}", f"{'Ітер.':>6}", f"{'Обчисл.':>8}", f"{'Час, с':>7}"])
+    lines.append(" | ".join(hdr_parts))
+    lines.append("-" * 92)
+
+    for entry in angle_series.entries:
+        ang = entry.angles
+        a1_s = f"{format_angle_value(ang.alpha_1_start, unit)}->{format_angle_value(ang.alpha_1_end, unit)}"
+        a2_s = f"{format_angle_value(ang.alpha_2_start, unit)}->{format_angle_value(ang.alpha_2_end, unit)}"
+        e0 = entry.run.baseline.optimal_energy
+        res = entry.run.result
+        e1 = res.optimal_energy
+        pct = _fmt_pct(e0, e1)
+
+        row_parts = [
+            f"{entry.label:<14}",
+            f"{a1_s:<15}",
+            f"{a2_s:<15}",
+            f"{e0:>9.3f}",
+            f"{e1:>9.3f}",
+        ]
+        if has_nd:
+            nd_s = f"{entry.run.active_only_result.optimal_energy:.3f}" if entry.run.active_only_result else "—"
+            row_parts.append(f"{nd_s:>9}")
+        if is_vertical:
+            dv = entry.delta_v_bound
+            ratio_s = f"{e1 / dv:.2f}x" if dv > 1e-9 else "—"
+            row_parts.extend([f"{dv:>9.3f}", f"{ratio_s:>8}"])
+        row_parts.extend([f"{pct:>8}", f"{res.iterations:>6d}", f"{res.func_evals:>8d}", f"{res.elapsed_time:>7.2f}"])
+        lines.append(" | ".join(row_parts))
+
+    lines.append("-" * 92)
+    if is_vertical:
+        lines.append(
+            "Примітка: |dV| — теоретична нижня межа витрат енергії без пасивних приводів "
+            "(сума |Delta V| за активними фазами). Із пасивними приводами можливе E* < |dV|."
+        )
+    else:
+        lines.append("Примітка: рух у горизонтальній площині (g = 0), тому потенціальна межа |dV| = 0.")
+
+    if setup.drive_1 is not None or setup.drive_2 is not None:
+        lines.append("")
+        lines.append(f"--- Знайдені параметри пасивних приводів (кути у {a_sym}) ---")
+        for entry in angle_series.entries:
+            res = entry.run.result
+            parts: list[str] = []
+            if setup.drive_1 is not None and res.drive_1 is not None:
+                parts.append(
+                    f"O1: c1={res.drive_1.c:.3f}, th1={format_angle_value(res.drive_1.theta, unit)}, k1={res.drive_1.k:.3f}"
+                )
+            if setup.drive_2 is not None and res.drive_2 is not None:
+                parts.append(
+                    f"O2: c2={res.drive_2.c:.3f}, th2={format_angle_value(res.drive_2.theta, unit)}, k2={res.drive_2.k:.3f}"
+                )
+            lines.append(f"  {entry.label}: " + " | ".join(parts))
+
+    Path(filepath).write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def export_angle_series_csv(
+    angle_series: AngleSeriesRunPayload,
+    filepath: str | Path,
+    angle_unit: str = ANGLE_DEG,
+) -> None:
+    """Експортує зведену таблицю дослідження за наборами крайових кутів у CSV."""
+    unit = normalize_angle_unit(angle_unit)
+    a_sfx = "rad" if unit == ANGLE_RAD else "deg"
+    scale = 1.0 if unit == ANGLE_RAD else float(180.0 / np.pi)
+    has_nd = any(e.run.active_only_result is not None for e in angle_series.entries)
+    has_d1 = angle_series.base_setup.drive_1 is not None
+    has_d2 = angle_series.base_setup.drive_2 is not None
+
+    headers = [
+        "label",
+        f"alpha1_start_{a_sfx}",
+        f"alpha1_end_{a_sfx}",
+        f"alpha2_start_{a_sfx}",
+        f"alpha2_end_{a_sfx}",
+        "n",
+        "baseline_energy_J",
+        "optimal_energy_J",
+    ]
+    if has_nd:
+        headers.append("no_drives_energy_J")
+    headers.extend(
+        [
+            "delta_v_bound_J",
+            "ratio_e_to_delta_v",
+            "change_pct",
+            "iterations",
+            "func_evals",
+            "elapsed_s",
+            "converged",
+        ]
+    )
+    if has_d1:
+        headers.extend(["c1_Nm_rad", f"theta1_{a_sfx}", "k1_Nms_rad"])
+    if has_d2:
+        headers.extend(["c2_Nm_rad", f"theta2_{a_sfx}", "k2_Nms_rad"])
+
+    with Path(filepath).open("w", encoding="utf-8", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(headers)
+        for entry in angle_series.entries:
+            ang = entry.angles
+            e0 = entry.run.baseline.optimal_energy
+            res = entry.run.result
+            e1 = res.optimal_energy
+            dv = entry.delta_v_bound
+            ratio_s = f"{e1 / dv:.4f}" if dv > 1e-9 else ""
+            pct = ((e1 - e0) / e0 * 100.0) if e0 > 1e-12 else 0.0
+            row = [
+                entry.label,
+                f"{ang.alpha_1_start * scale:.6f}",
+                f"{ang.alpha_1_end * scale:.6f}",
+                f"{ang.alpha_2_start * scale:.6f}",
+                f"{ang.alpha_2_end * scale:.6f}",
+                str(entry.run.n_harmonics),
+                f"{e0:.6f}",
+                f"{e1:.6f}",
+            ]
+            if has_nd:
+                nd_val = (
+                    entry.run.active_only_result.optimal_energy
+                    if entry.run.active_only_result is not None
+                    else float("nan")
+                )
+                row.append(f"{nd_val:.6f}")
+            row.extend(
+                [
+                    f"{dv:.6f}",
+                    ratio_s,
+                    f"{pct:.2f}",
+                    str(res.iterations),
+                    str(res.func_evals),
+                    f"{res.elapsed_time:.3f}",
+                    "1" if res.converged else "0",
+                ]
+            )
+            if has_d1:
+                if res.drive_1 is not None:
+                    row.extend([f"{res.drive_1.c:.6f}", f"{res.drive_1.theta * scale:.6f}", f"{res.drive_1.k:.6f}"])
+                else:
+                    row.extend(["", "", ""])
+            if has_d2:
+                if res.drive_2 is not None:
+                    row.extend([f"{res.drive_2.c:.6f}", f"{res.drive_2.theta * scale:.6f}", f"{res.drive_2.k:.6f}"])
+                else:
+                    row.extend(["", "", ""])
+            writer.writerow(row)
+                      

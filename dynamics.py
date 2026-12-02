@@ -140,6 +140,36 @@ def compute_total_energy(manipulator, phases, harmonics_list, num_points=200, dr
     return sum(compute_phase_energies(manipulator, phases, harmonics_list, num_points, drive_1, drive_2, g))
 
 
+def compute_phase_potential_energy(manipulator, payload_mass, alpha_1, alpha_2, g=9.81):
+    """Потенціальна енергія V(α₁, α₂) = −g·F·cos(α₁) − g·K·cos(α₂) у вертикальній площині."""
+    coef = ReducedCoefficients(manipulator, payload_mass, g)
+    return float(-coef.g_F * np.cos(alpha_1) - coef.g_K * np.cos(alpha_2))
+
+
+def compute_phase_delta_v(manipulator, phase, g=9.81):
+    """Теоретична нижня межа |ΔV| енерговитрат на одній фазі без пасивних приводів."""
+    if g == 0.0:
+        return 0.0
+    ang = phase.angles
+    v_start = compute_phase_potential_energy(
+        manipulator, phase.payload_mass, ang.alpha_1_start, ang.alpha_2_start, g
+    )
+    v_end = compute_phase_potential_energy(
+        manipulator, phase.payload_mass, ang.alpha_1_end, ang.alpha_2_end, g
+    )
+    return float(abs(v_end - v_start))
+
+
+def compute_potential_energy_bounds(manipulator, phases, g=9.81):
+    """Повертає (сумарна межа Σ|ΔV_i|, список |ΔV_i| по фазах).
+
+    Для руху без пасивних приводів із нульовими крайовими швидкостями завжди E >= Σ|ΔV_i|.
+    У горизонтальній площині (g = 0) межа дорівнює 0.
+    """
+    phase_bounds = [compute_phase_delta_v(manipulator, phase, g) for phase in phases]
+    return float(sum(phase_bounds)), phase_bounds
+
+
 # ---------------------------------------------------------------------------
 # Діагностика: крайні кути, пікові швидкості й моменти (для таблиць у звіті)
 # ---------------------------------------------------------------------------

@@ -21,6 +21,7 @@ from ui.angle_units import ANGLE_DEG, ANGLE_RAD, normalize_angle_unit
 from ui.widgets.controls import SegmentedControl
 
 from ui.icons import ensure_default_icons, icon_size, load_icon, render_svg_pixmap
+from ui.pages.help_page import HelpPage
 from ui.pages.home_page import HomePage
 from ui.pages.manipulators_page import ManipulatorsPage
 from ui.pages.optimization_page import OptimizationPage
@@ -80,6 +81,7 @@ class MainWindow(QMainWindow):
             get_calculation_config=self.optimization_page.capture_config,
             parent=self.stack,
         )
+        self.help_page = HelpPage(assets_dir, self.stack)
 
         self.manipulators_page.manipulatorsChanged.connect(self.optimization_page.refresh_manipulators)
         self.manipulators_page.manipulatorsChanged.connect(self.research_page.refresh_data)
@@ -95,6 +97,7 @@ class MainWindow(QMainWindow):
         self.stack.addWidget(self.manipulators_page)
         self.stack.addWidget(self.optimization_page)
         self.stack.addWidget(self.research_page)
+        self.stack.addWidget(self.help_page)
         
         body_layout.addWidget(self.stack, 1)
 
@@ -161,6 +164,7 @@ class MainWindow(QMainWindow):
             ("manipulators", "Маніпулятори", "gear.svg"),
             ("optimization", "Розрахунок", "mixer-horizontal.svg"),
             ("research", "Дослідження", "bar-chart.svg"),
+            ("help", "Довідка", "reader.svg"),
         ]
         for key, label, icon_name in nav_items:
             btn = QPushButton(f"  {label}", sidebar)
@@ -219,7 +223,7 @@ class MainWindow(QMainWindow):
         self.navigate("research")
 
     def navigate(self, key: str) -> None:
-        index_map = {"home": 0, "manipulators": 1, "optimization": 2, "research": 3}
+        index_map = {"home": 0, "manipulators": 1, "optimization": 2, "research": 3, "help": 4}
         if key not in index_map:
             return
         if key == "research":

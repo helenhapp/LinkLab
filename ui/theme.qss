@@ -590,16 +590,6 @@ QFrame#LegendBox {
     border-radius: 7px;
 }
 
-QToolTip {
-    background-color: #FFFFFF;
-    color: #1E1F24;
-    border: 1px solid #86CDC3;
-    border-radius: 0px;
-    padding: 4px 8px;
-    font-family: "Inter 18pt";
-    font-size: 12px;
-}
-
 QMenu#ExportMenu {
     background-color: #FFFFFF;
     border: 1.5px solid #86CDC3;

@@ -5,4 +5,3 @@ results/
 .pytest_cache/
 .DS_Store
 *.db
-scripts/

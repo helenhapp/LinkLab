@@ -482,6 +482,13 @@ class OptimizationPage(QWidget):
         self._method_combo.addItem("Метод Пауелла", "powell")
         h_layout.addWidget(self._method_combo, 1)
 
+        self._eval_hdr_lbl = QLabel("Прямий розрахунок (без оптимізації)", header)
+        self._eval_hdr_lbl.setStyleSheet(
+            f"font-size: 14px; font-weight: 600; color: {TEAL['links']}; background: transparent;"
+        )
+        self._eval_hdr_lbl.hide()
+        h_layout.addWidget(self._eval_hdr_lbl, 1)
+
         self._run_btn = QPushButton("Оптимізувати", header)
         self._run_btn.setObjectName("PrimaryButton")
         self._run_btn.setFixedHeight(38)
@@ -511,6 +518,17 @@ class OptimizationPage(QWidget):
         self._error_banner.setWordWrap(True)
         self._error_banner.hide()
         body_layout.addWidget(self._error_banner)
+
+        self._calc_mode_seg = SegmentedControl(
+            [
+                ("optimize", "Оптимізація"),
+                ("evaluate", "Прямий розрахунок"),
+            ],
+            parent=body,
+        )
+        self._calc_mode_seg.set_current("optimize", emit=False)
+        self._calc_mode_seg.changed.connect(self._on_calc_mode_changed)
+        body_layout.addWidget(self._calc_mode_seg)
 
         body_layout.addLayout(self._build_presets_section(body))
         body_layout.addWidget(_h_rule(body))
@@ -652,9 +670,9 @@ class OptimizationPage(QWidget):
             self._n_input.set_int_value(None)
 
             self._manual_z_cache.clear()
-            self._eval_only_chk.setChecked(False)
+            self._calc_mode_seg.set_current("optimize", emit=False)
             self._z_radio_zero.setChecked(True)
-            self._on_eval_only_toggled(False)
+            self._apply_eval_only_ui(False)
 
             for key in ("c1", "theta1", "k1", "c2", "theta2", "k2"):
                 self._drive_inputs[key].set_value(None)
@@ -1037,25 +1055,6 @@ class OptimizationPage(QWidget):
         n_row.addWidget(self._z_size_lbl)
         n_row.addStretch(1)
         sec.addLayout(n_row)
-
-        eval_box = QVBoxLayout()
-        eval_box.setContentsMargins(0, 2, 0, 2)
-        eval_box.setSpacing(3)
-
-        self._eval_only_chk = StyledCheckBox("Лише розрахунок (без оптимізації)", parent=parent)
-        self._eval_only_chk.setChecked(False)
-        self._eval_only_chk.toggled.connect(self._on_eval_only_toggled)
-        eval_box.addWidget(self._eval_only_chk)
-
-        eval_hint = QLabel(
-            "Обчислює енергію та графіки для заданих z і приводів без оптимізації.",
-            parent,
-        )
-        eval_hint.setObjectName("SubText")
-        eval_hint.setWordWrap(True)
-        eval_hint.setContentsMargins(28, 0, 0, 0)
-        eval_box.addWidget(eval_hint)
-        sec.addLayout(eval_box)
 
         self._z_start_cap = QLabel("Стартові коефіцієнти тригонометричного ряду", parent)
         self._z_start_cap.setObjectName("FieldLabel")
@@ -1806,7 +1805,7 @@ class OptimizationPage(QWidget):
     def _sync_drive_enabled_state(self, joint: int) -> None:
         enabled = self._toggle_d1.isChecked() if joint == 1 else self._toggle_d2.isChecked()
         keys = ("c1", "theta1", "k1") if joint == 1 else ("c2", "theta2", "k2")
-        eval_only = self._eval_only_chk.isChecked()
+        eval_only = self._is_eval_only()
         for key in keys:
             self._drive_checks[key].setEnabled(enabled and not eval_only)
             self._drive_inputs[key].setEnabled(enabled)
@@ -1861,6 +1860,12 @@ class OptimizationPage(QWidget):
                 self._drive_inputs[key].set_invalid(False)
 
     def _sync_multistart_fields(self) -> None:
+        if self._is_eval_only():
+            self._seed_input.setEnabled(False)
+            self._start_scale_input.setEnabled(False)
+            self._seed_input.set_invalid(False)
+            self._start_scale_input.set_invalid(False)
+            return
         restarts = self._restarts_input.int_value()
         active = restarts is not None and restarts > 0
         self._seed_input.setEnabled(active)
@@ -1877,20 +1882,39 @@ class OptimizationPage(QWidget):
             return [2]
         return [1, 2]
     
-    def _on_eval_only_toggled(self, checked: bool) -> None:
-        btn_text = "Обчислити" if checked else "Оптимізувати"
+    def _is_eval_only(self) -> bool:
+        return self._calc_mode_seg.current_key() == "evaluate"
+
+    def _on_calc_mode_changed(self, mode: str) -> None:
+        self._apply_eval_only_ui(mode == "evaluate")
+
+    def _apply_eval_only_ui(self, eval_only: bool) -> None:
+        btn_text = "Обчислити" if eval_only else "Оптимізувати"
         self._run_btn.setText(btn_text)
         if hasattr(self, "_stale_run_btn"):
             self._stale_run_btn.setText(btn_text)
-        self._method_combo.setEnabled(not checked)
+
+        self._method_combo.setVisible(not eval_only)
+        self._eval_hdr_lbl.setVisible(eval_only)
+
         self._z_start_cap.setText(
             "Коефіцієнти тригонометричного ряду"
-            if checked
+            if eval_only
             else "Стартові коефіцієнти тригонометричного ряду"
         )
-        self._z_radio_warm.setEnabled(not checked)
-        if checked and self._z_radio_warm.isChecked():
+        self._z_radio_warm.setEnabled(not eval_only)
+        if eval_only and self._z_radio_warm.isChecked():
             self._z_radio_zero.setChecked(True)
+
+        self._max_iter_input.setEnabled(not eval_only)
+        self._tol_input.setEnabled(not eval_only)
+        self._restarts_input.setEnabled(not eval_only)
+        if eval_only:
+            self._max_iter_input.set_invalid(False)
+            self._tol_input.set_invalid(False)
+            self._restarts_input.set_invalid(False)
+
+        self._sync_multistart_fields()
         self._sync_drive_enabled_state(1)
         self._sync_drive_enabled_state(2)
         self._update_z_ui()
@@ -1906,7 +1930,7 @@ class OptimizationPage(QWidget):
         else:
             self._z_size_lbl.setText(f"розмір z = {mult}n = {mult * n}")
 
-        warm = self._z_radio_warm.isChecked() and not self._eval_only_chk.isChecked()
+        warm = self._z_radio_warm.isChecked() and not self._is_eval_only()
         self._warm_z_hint.setVisible(warm)
         if warm:
             if n is not None and n >= 2:
@@ -2076,7 +2100,7 @@ class OptimizationPage(QWidget):
                 t2_val = v
 
         # 3. Кількість гармонік n (при прямому розрахунку допускається n = 0)
-        eval_only = self._eval_only_chk.isChecked()
+        eval_only = self._is_eval_only()
         min_n = 0 if eval_only else 1
         n_harmonics = self._n_input.int_value()
         if n_harmonics is None or n_harmonics < min_n:
@@ -2300,7 +2324,7 @@ class OptimizationPage(QWidget):
             return
         rec, setup, n_harmonics, options, manual_harmonics = collected
 
-        if self._eval_only_chk.isChecked():
+        if self._is_eval_only():
             self._run_fixed_evaluation(rec, setup, n_harmonics, options, manual_harmonics)
             return
 
@@ -2458,8 +2482,8 @@ class OptimizationPage(QWidget):
                 else:
                     toggle.setChecked(False)
 
-            self._eval_only_chk.setChecked(True)
-            self._on_eval_only_toggled(True)
+            self._calc_mode_seg.set_current("evaluate", emit=False)
+            self._apply_eval_only_ui(True)
         finally:
             self._suppress_stale = False
 
@@ -3487,14 +3511,14 @@ class OptimizationPage(QWidget):
                     self._z_radio_manual.setChecked(True)
                 else:
                     self._z_radio_zero.setChecked(True)
-                self._eval_only_chk.setChecked(True)
+                self._calc_mode_seg.set_current("evaluate", emit=False)
             else:
-                self._eval_only_chk.setChecked(False)
+                self._calc_mode_seg.set_current("optimize", emit=False)
                 if cfg.get("warm_start"):
                     self._z_radio_warm.setChecked(True)
                 else:
                     self._z_radio_zero.setChecked(True)
-            self._on_eval_only_toggled(self._eval_only_chk.isChecked())
+            self._apply_eval_only_ui(apply_solved)
 
             # 4. Пасивні приводи
             d1 = (

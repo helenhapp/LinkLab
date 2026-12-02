@@ -627,3 +627,12 @@ QMenu#ExportMenu::separator {
     background-color: #E8E8EC;
     margin: 4px 8px;
 }
+
+QToolTip {
+    background-color: #1F2329;
+    color: #FFFFFF;
+    border: 1px solid #353B45;
+    border-radius: 6px;
+    padding: 5px 8px;
+    font-size: 12px;
+}

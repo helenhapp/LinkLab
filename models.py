@@ -305,4 +305,6 @@ class ExperimentResult:
     starts: int = 1  # кількість стартових точок (1 детермінована + випадкові)
     best_start: int = 0  # номер найкращого старту (0 — детермінований)
     converged: bool = True  # чи зійшлася оптимізація в межах ліміту ітерацій і штрафів
-    start_energies: list = field(default_factory=list)  # енергії E кожного старту, Дж
+    start_energies: list[float] = field(default_factory=list)
+    convergence_history: list[tuple[int, float]] = field(default_factory=list)
+    warm_iterations: int = 0

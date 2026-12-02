@@ -1204,12 +1204,18 @@ def build_methods_compare_figure(
         f"Порівняння методів (n = {cmp_payload.n_harmonics})",
     )
 
+    has_drives = cmp_payload.setup.drive_1 is not None or cmp_payload.setup.drive_2 is not None
+    base_label = (
+        f"Без приводів, z = 0 ({e_base:.2f} Дж)"
+        if has_drives
+        else f"До оптимізації, z = 0 ({e_base:.2f} Дж)"
+    )
     ax.axhline(
         e_base,
         color=COLOR_TORQUE_BEFORE,
         linestyle="--",
         linewidth=1.5,
-        label=f"До оптимізації ({e_base:.2f} Дж)",
+        label=base_label,
         zorder=2,
     )
 
@@ -1302,3 +1308,98 @@ def build_methods_cost_figure(
             )
 
     return "methods_cost.png", fig
+
+def build_methods_convergence_figure(
+    cmp_payload: MethodsComparePayload,
+    fig: Optional[Figure] = None,
+) -> tuple[str, Figure]:
+    """Будує криві збіжності E(обчислення) для обраних методів оптимізації."""
+    if fig is None:
+        fig = Figure(figsize=(5.6, 3.65), dpi=100, facecolor="#FFFFFF", layout="constrained")
+    else:
+        fig.clear()
+
+    gs = fig.add_gridspec(2, 1, height_ratios=[0.24, 1.0])
+    ax_leg = fig.add_subplot(gs[0])
+    ax = fig.add_subplot(gs[1])
+
+    genitive_names = {
+        "rosenbrock": "Розенброка",
+        "hooke_jeeves": "Хука-Дживса",
+        "powell": "Пауелла",
+    }
+    method_colors = {
+        "rosenbrock": TEAL["links"],
+        "hooke_jeeves": COLOR_TORQUE_AFTER,
+        "powell": COLOR_VELOCITY,
+    }
+
+    e_base = float(cmp_payload.baseline.optimal_energy)
+    ws_tag = ", Warm Start" if cmp_payload.warm_start else ""
+    _style_cli_axis(
+        ax,
+        "Кількість обчислень функції",
+        "Найкраща енергія E, Дж",
+        f"Збіжність методів (n = {cmp_payload.n_harmonics}{ws_tag})",
+    )
+    ax.xaxis.set_major_formatter(FuncFormatter(_fmt_k_ticks))
+
+    has_drives = cmp_payload.setup.drive_1 is not None or cmp_payload.setup.drive_2 is not None
+    base_label = (
+        f"Без приводів, z = 0 ({e_base:.2f} Дж)"
+        if has_drives
+        else f"До оптимізації, z = 0 ({e_base:.2f} Дж)"
+    )
+    ax.axhline(
+        e_base,
+        color=COLOR_TORQUE_BEFORE,
+        linestyle="--",
+        linewidth=1.4,
+        label=base_label,
+        zorder=2,
+    )
+
+    all_y: list[float] = [e_base]
+    max_x = 1
+
+    for run in cmp_payload.runs:
+        hist = run.result.convergence_history
+        if not hist:
+            continue
+        xs = [int(pt[0]) for pt in hist]
+        ys = [float(pt[1]) for pt in hist]
+        all_y.extend(ys)
+        max_x = max(max_x, xs[-1])
+
+        m_key = run.options.method
+        label = genitive_names.get(m_key, run.method_name)
+        color = method_colors.get(m_key, COLOR_NO_DRIVES)
+
+        ax.plot(
+            xs,
+            ys,
+            drawstyle="steps-post",
+            color=color,
+            linewidth=2.0,
+            label=f"{label} ({run.result.optimal_energy:.2f} Дж)",
+            zorder=4,
+        )
+        ax.scatter(
+            [xs[-1]],
+            [ys[-1]],
+            color=color,
+            edgecolor="#FFFFFF",
+            linewidth=1.0,
+            s=30,
+            zorder=5,
+        )
+
+    ax.set_xlim(0, max_x * 1.04)
+    y_min = min(all_y)
+    y_max = max(all_y)
+    span = y_max - y_min
+    pad = max(span * 0.12, y_max * 0.05, 0.5)
+    ax.set_ylim(max(0.0, y_min - pad), y_max + pad)
+
+    _place_top_legend(ax_leg, [ax], ncol=2)
+    return "methods_convergence.png", fig

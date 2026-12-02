@@ -289,7 +289,7 @@ class ToastNotification(QFrame):
     def __init__(self, assets_dir: Path, parent: QWidget):
         super().__init__(parent)
         self.setObjectName("ToastCard")
-        self.setFixedWidth(340)
+        self.setFixedWidth(380)
         self.setStyleSheet("#ToastCard { background: transparent; border: none; }")
         self.hide()
 
@@ -315,8 +315,10 @@ class ToastNotification(QFrame):
         text_col.setSpacing(2)
         self._title_lbl = QLabel("Оптимізацію завершено", body)
         self._title_lbl.setStyleSheet("font-size: 15px; font-weight: 600; color: #1E1F24;")
+        self._title_lbl.setWordWrap(True)
         self._sub_lbl = QLabel("", body)
         self._sub_lbl.setObjectName("SubText")
+        self._sub_lbl.setWordWrap(True)
         text_col.addWidget(self._title_lbl)
         text_col.addWidget(self._sub_lbl)
         body_layout.addLayout(text_col, 1)
@@ -368,7 +370,15 @@ class ToastNotification(QFrame):
         self._duration_ms = duration_ms
         self._remaining_ms = duration_ms
         self._progress_ratio = 1.0
-        self.adjustSize()
+        
+        lay = self.layout()
+        if lay is not None:
+            lay.activate()
+        h = self.heightForWidth(self.width())
+        if h > 0:
+            self.resize(self.width(), h)
+        else:
+            self.adjustSize()
         self.reposition()
         self.show()
         self.raise_()
@@ -379,9 +389,9 @@ class ToastNotification(QFrame):
         parent = self.parentWidget()
         if parent is None:
             return
-        x = parent.width() - self.width() - 24
-        y = 58
-        self.move(max(16, x), y)
+        x = parent.width() - self.width() - 20
+        y = parent.height() - self.height() - 40
+        self.move(max(16, x), max(16, y))
 
     def dismiss(self) -> None:
         self._timer.stop()

@@ -534,8 +534,10 @@ class MethodsCompareWorker(QThread):
                 if self._warm_start and self._n_harmonics > 1:
                     prev_res: Optional[ExperimentResult] = None
                     total_iter = 0
+                    total_warm_iter = 0
                     total_evals = 0
                     total_time = 0.0
+                    merged_history: list[tuple[int, float]] = []
                     for k_n in range(1, self._n_harmonics + 1):
                         if self._stop_event.is_set():
                             self.cancelled.emit()
@@ -552,16 +554,34 @@ class MethodsCompareWorker(QThread):
                         if self._stop_event.is_set():
                             self.cancelled.emit()
                             return
+                        eval_offset = total_evals
+                        for ev, val in step_res.convergence_history:
+                            shifted_ev = eval_offset + int(ev)
+                            best_val = float(val)
+                            if merged_history:
+                                best_val = min(merged_history[-1][1], best_val)
+                                if shifted_ev <= merged_history[-1][0]:
+                                    merged_history[-1] = (merged_history[-1][0], best_val)
+                                    continue
+                            merged_history.append((shifted_ev, best_val))
+                            
                         total_iter += step_res.iterations
+                        total_warm_iter += step_res.warm_iterations
                         total_evals += step_res.func_evals
                         total_time += step_res.elapsed_time
                         prev_res = step_res
                     assert prev_res is not None
+                    if merged_history and merged_history[-1][0] < total_evals:
+                        merged_history.append(
+                            (total_evals, min(merged_history[-1][1], float(prev_res.optimal_energy)))
+                        )
                     result = replace(
                         prev_res,
                         iterations=total_iter,
+                        warm_iterations=total_warm_iter,
                         func_evals=total_evals,
                         elapsed_time=total_time,
+                        convergence_history=merged_history,
                     )
                 else:
                     self.progress.emit(m_tag)

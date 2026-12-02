@@ -261,7 +261,10 @@ class EnergyProblem:
         self.use_drive_2 = setup.drive_2 is not None
         self.limits = setup.limits
         self.eval_count = 0  # скільки разів обчислювалась цільова функція
-
+        self.convergence_history = []  # пари (eval_count, найкраща допустима енергія E)
+        self._best_feasible_energy = None
+        self._last_recorded_energy = None
+        
         # Таблиці базисних функцій обчислюються один раз для кожної фази
         self.evaluators = []
         for phase in phases:
@@ -297,6 +300,19 @@ class EnergyProblem:
             energy, violation = self.evaluators[i].evaluate(a1, b1, a2, b2, drives, self.limits)
             total_energy += energy
             total_violation += violation
+
+        if total_violation <= 1e-12:
+            e_val = float(total_energy)
+            if self._best_feasible_energy is None or e_val < self._best_feasible_energy:
+                self._best_feasible_energy = e_val
+                if (
+                    self._last_recorded_energy is None
+                    or (self._last_recorded_energy - e_val)
+                    >= 1e-4 * max(1.0, abs(self._last_recorded_energy))
+                ):
+                    self.convergence_history.append((self.eval_count, e_val))
+                    self._last_recorded_energy = e_val
+
         return total_energy, total_violation
 
 
@@ -606,9 +622,9 @@ def random_start(rng, setup, n_harmonics, scale):
 
 
 def run_one_start(problem, x_start, use_warm_start, free_mask, warm_mask, bounds_map, scales, options):
-    """Одна повна оптимізація з даної стартової точки. Повертає (x, ітерації, converged)."""
+    """Одна повна оптимізація з даної стартової точки. Повертає (x, ітерації, converged, warm_iters)."""
     x = x_start.copy()
-    iterations = 0
+    warm_iters = 0
 
     # Етап 1 (warm start): при нульових гармоніках швидко підбираємо лише вільні параметри приводів.
     has_free_drives = bool(np.any(warm_mask))
@@ -624,7 +640,7 @@ def run_one_start(problem, x_start, use_warm_start, free_mask, warm_mask, bounds
             max(options.epsilon, 1e-3), options.warm_start_max_iter, options,
         )
         x[problem.d_offset:] = x_warm[problem.d_offset:]
-        iterations += warm_iterations
+        warm_iters += warm_iterations
 
     # Етап 2: спільна оптимізація всіх вільних змінних (гармоніки + незафіксовані приводи)
     if options.verbose:
@@ -636,7 +652,7 @@ def run_one_start(problem, x_start, use_warm_start, free_mask, warm_mask, bounds
         problem, x, free_mask, active_bounds, scales, constrained,
         options.epsilon, options.max_iter, options,
     )
-    return x, iterations + main_iterations, converged
+    return x, warm_iters + main_iterations, converged, warm_iters
 
 
 def optimize_operation(setup, n_harmonics=1, initial_guess=None, options=None,
@@ -718,7 +734,9 @@ def optimize_operation(setup, n_harmonics=1, initial_guess=None, options=None,
 
     # Найкращий старт обираємо за енергією плюс велика вага порушення обмежень на рух
     violation_weight = options.r_0 * options.beta ** (options.max_penalty_iter - 1)
+    
     total_iterations = 0
+    total_warm_iterations = 0
     best_score = None
     best_x = None
     best_index = 0
@@ -731,11 +749,13 @@ def optimize_operation(setup, n_harmonics=1, initial_guess=None, options=None,
         if options.on_progress is not None:
             options.on_progress(index + 1, len(starts), None)
 
-        x_try, iterations, converged = run_one_start(
+        x_try, iterations, converged, warm_iters = run_one_start(
             problem, starts[index][0], starts[index][1],
             free_mask, warm_mask, bounds_map, scales, options,
         )
         total_iterations += iterations
+        total_warm_iterations += warm_iters
+        
         energy, violation = problem.evaluate(x_try)
         start_energies.append(float(energy))
         score = energy + violation_weight * violation
@@ -757,10 +777,21 @@ def optimize_operation(setup, n_harmonics=1, initial_guess=None, options=None,
     harmonics_list, drive_1, drive_2 = unpack_params(best_x, num_phases, n_harmonics, use_drive_1, use_drive_2)
     phase_energies = compute_phase_energies(manipulator, phases, harmonics_list, num_points,
                                             drive_1, drive_2, g)
+    optimal_energy = sum(phase_energies)
+
+    history = list(problem.convergence_history)
+    if problem.eval_count > 0:
+        if not history:
+            history.append((problem.eval_count, float(optimal_energy)))
+        else:
+            last_eval, last_e = history[-1]
+            final_e = min(last_e, float(optimal_energy))
+            if last_eval < problem.eval_count or abs(final_e - last_e) > 1e-9:
+                history.append((problem.eval_count, final_e))
 
     return ExperimentResult(
         initial_energy=initial_energy,
-        optimal_energy=sum(phase_energies),
+        optimal_energy=optimal_energy,
         phase_energies=phase_energies,
         harmonics=harmonics_list,
         drive_1=drive_1,
@@ -772,4 +803,7 @@ def optimize_operation(setup, n_harmonics=1, initial_guess=None, options=None,
         best_start=best_index,
         converged=best_converged,
         start_energies=start_energies,
+        convergence_history=history,
+        warm_iterations=total_warm_iterations,
     )
+    

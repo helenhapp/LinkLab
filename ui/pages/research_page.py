@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QMenu,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QStackedWidget,
     QStyle,
     QStyledItemDelegate,
@@ -59,6 +60,7 @@ from ui.angle_units import (
 from ui.icons import icon_size, load_icon
 from ui.plotting_gui import (
     build_methods_compare_figure,
+    build_methods_convergence_figure,
     build_methods_cost_figure,
     build_series_n_cost_figure,
     build_series_n_figure,
@@ -973,8 +975,8 @@ class ResearchPage(QWidget):
         self._results_container = QWidget()
         self._results_container.setMinimumWidth(0)
         self._results_layout = QVBoxLayout(self._results_container)
-        self._results_layout.setContentsMargins(24, 22, 24, 28)
-        self._results_layout.setSpacing(16)
+        self._results_layout.setContentsMargins(20, 18, 20, 24)
+        self._results_layout.setSpacing(14)
         self._results_scroll.setWidget(self._results_container)
         self._right_stack.addWidget(self._results_scroll)
 
@@ -1813,17 +1815,17 @@ class ResearchPage(QWidget):
 
         metric_row = QHBoxLayout()
         metric_row.setContentsMargins(0, 0, 0, 0)
-        metric_row.setSpacing(10)
+        metric_row.setSpacing(8)
 
         metric_lbl = QLabel(
-            f"<span style='font-family: Poppins, Inter 18pt; font-size: 19px; font-weight: 600; color: #62636C;'>"
+            f"<span style='font-family: Poppins, Inter 18pt; font-size: 17px; font-weight: 600; color: #62636C;'>"
             f"{_fmt_num(base_e, 2)}</span>"
-            f"<span style='font-family: Poppins, Inter 18pt; font-size: 13px; font-weight: 600; color: #62636C;'>"
+            f"<span style='font-family: Poppins, Inter 18pt; font-size: 12px; font-weight: 600; color: #62636C;'>"
             f"&nbsp;Дж</span>"
-            f"<span style='font-size: 17px; color: #9A9CA6;'>&nbsp;&nbsp;\u2192&nbsp;&nbsp;</span>"
-            f"<span style='font-family: Poppins, Inter 18pt; font-size: 32px; font-weight: 700; color: {TEAL['links']};'>"
+            f"<span style='font-size: 15px; color: #9A9CA6;'>&nbsp;\u2192&nbsp;</span>"
+            f"<span style='font-family: Poppins, Inter 18pt; font-size: 28px; font-weight: 700; color: {TEAL['links']};'>"
             f"{_fmt_num(best_e, 2)}</span>"
-            f"<span style='font-family: Poppins, Inter 18pt; font-size: 16px; font-weight: 700; color: {TEAL['links']};'>"
+            f"<span style='font-family: Poppins, Inter 18pt; font-size: 15px; font-weight: 700; color: {TEAL['links']};'>"
             f"&nbsp;Дж</span>",
             wrap,
         )
@@ -1834,8 +1836,8 @@ class ResearchPage(QWidget):
 
         best_chip = QLabel(chip_text, wrap)
         best_chip.setStyleSheet(
-            "font-size: 12.5px; font-weight: 600; color: #62636C; "
-            "background: #F4F5F7; border: 1px solid #E0E1E6; border-radius: 12px; padding: 2px 10px;"
+            "font-size: 12px; font-weight: 600; color: #62636C; "
+            "background: #F4F5F7; border: 1px solid #E0E1E6; border-radius: 13px; padding: 2px 10px;"
         )
         best_chip.setFixedHeight(26)
 
@@ -1902,6 +1904,11 @@ class ResearchPage(QWidget):
         table.setWordWrap(False)
         table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         table.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        table.setMinimumWidth(0)
+        table.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        hh = table.horizontalHeader()
+        if hh is not None:
+            hh.setMinimumSectionSize(28)
 
         pad_x = 6 if compact else 8
         font_sz = "13px" if compact else "13.5px"
@@ -1934,7 +1941,7 @@ class ResearchPage(QWidget):
         action_row.setSpacing(12)
 
         self._selected_hint_lbl = QLabel(
-            f"Обрано: <b>{selected_text}</b>. Двічі клікніть рядок для детального перегляду.",
+            f"Обрано: <b>{selected_text}</b> · подвійний клік – деталі",
             host,
         )
         self._selected_hint_lbl.setObjectName("SubText")
@@ -2024,29 +2031,20 @@ class ResearchPage(QWidget):
 
         table = QTableWidget(len(series.runs), len(headers), host)
         table.setHorizontalHeaderLabels(headers)
+        
         self._align_table_headers(table, left_cols=(0,))
-        if has_nd:
-            nd_hdr = table.horizontalHeaderItem(2)
-            if nd_hdr is not None:
-                nd_hdr.setToolTip("Енергія без пасивних приводів, Дж")
-        if series.warm_start:
-            ws_tip = "Накопичене значення з урахуванням усіх попередніх кроків Warm Start"
-            for c_i in range(cost_start_col, len(headers)):
-                hdr_item = table.horizontalHeaderItem(c_i)
-                if hdr_item is not None:
-                    hdr_item.setToolTip(ws_tip)
         self._style_summary_table(table, compact=has_nd)
 
-        row_h = 44 if series.warm_start else 34
+        row_h = 48 if series.warm_start else 38
         v_hdr = table.verticalHeader()
         if v_hdr is not None:
             v_hdr.setVisible(False)
             v_hdr.setDefaultSectionSize(row_h)
             v_hdr.setMinimumSectionSize(row_h)
-            
+
         h_hdr = table.horizontalHeader()
         if h_hdr is not None:
-            h_hdr.setFixedHeight(34)
+            h_hdr.setFixedHeight(36)
             stretch_cols = {1, 2, 5} if has_nd else {1, 4}
             for c_i in range(len(headers)):
                 mode = (
@@ -2081,14 +2079,7 @@ class ResearchPage(QWidget):
                 f"(+{_fmt_int(res.func_evals)})",
                 f"(+{_fmt_duration(res.elapsed_time)})",
             )
-            step_tips = (
-                f"Накопичено до n = {run.n_harmonics}: {_fmt_int(eff_iters[row_i])} · "
-                f"власне крок n = {run.n_harmonics}: {_fmt_int(res.iterations)}",
-                f"Накопичено до n = {run.n_harmonics}: {_fmt_int(eff_evals[row_i])} · "
-                f"власне крок n = {run.n_harmonics}: {_fmt_int(res.func_evals)}",
-                f"Накопичено до n = {run.n_harmonics}: {_fmt_duration(eff_times[row_i])} · "
-                f"власне крок n = {run.n_harmonics}: {_fmt_duration(res.elapsed_time)}",
-            )
+            
             for col_i, text in enumerate(vals):
                 item = QTableWidgetItem(text)
                 align = Qt.AlignmentFlag.AlignLeft if col_i == 0 else Qt.AlignmentFlag.AlignRight
@@ -2096,7 +2087,7 @@ class ResearchPage(QWidget):
                 if series.warm_start and row_i > 0 and col_i >= cost_start_col:
                     delta_idx = col_i - cost_start_col
                     item.setData(Qt.ItemDataRole.UserRole, step_deltas[delta_idx])
-                    item.setToolTip(step_tips[delta_idx])
+                    
                 elif row_i == plateau_idx:
                     item.setToolTip(plateau_tip)
                     if col_i == 0:
@@ -2151,7 +2142,7 @@ class ResearchPage(QWidget):
         if self._selected_hint_lbl is not None:
             n_val = self._last_series.runs[row].n_harmonics
             self._selected_hint_lbl.setText(
-                f"Обрано: <b>n = {n_val}</b>. Двічі клікніть рядок для детального перегляду."
+                f"Обрано: <b>n = {n_val}</b> · подвійний клік – деталі"
             )
 
     def _build_compare_details_section(
@@ -2171,21 +2162,21 @@ class ResearchPage(QWidget):
         det_title.setObjectName("SectionTitle")
         lay.addWidget(det_title)
 
-        headers = ["Метод", "Статус", "Обч./ітер.", "Δ до кращого"]
+        headers = ["Метод", "Статус", "Обч./ітер.", "ΔE* від лідера"]
         det_table = QTableWidget(len(cmp_payload.runs), len(headers), wrap)
         det_table.setHorizontalHeaderLabels(headers)
-        
+
         self._align_table_headers(det_table, left_cols=(0, 1))
         self._style_summary_table(det_table, compact=True, selectable=False)
 
         v_hdr = det_table.verticalHeader()
         if v_hdr is not None:
             v_hdr.setVisible(False)
-            v_hdr.setDefaultSectionSize(34)
-            v_hdr.setMinimumSectionSize(34)
+            v_hdr.setDefaultSectionSize(36)
+            v_hdr.setMinimumSectionSize(36)
         h_hdr = det_table.horizontalHeader()
         if h_hdr is not None:
-            h_hdr.setFixedHeight(32)
+            h_hdr.setFixedHeight(34)
             for c_i in range(len(headers)):
                 mode = (
                     QHeaderView.ResizeMode.Stretch
@@ -2207,7 +2198,7 @@ class ResearchPage(QWidget):
                 delta_txt = "лідер"
             else:
                 pct = (diff_e / best_e * 100.0) if best_e > 1e-12 else 0.0
-                delta_txt = f"+{_fmt_num(diff_e, 2)} (+{pct:.1f}%)"
+                delta_txt = f"+{_fmt_num(diff_e, 2)} Дж (+{pct:.1f}%)"
 
             vals = [
                 _TABLE_METHOD_NAMES.get(run.options.method, run.method_name),
@@ -2231,7 +2222,7 @@ class ResearchPage(QWidget):
                     item.setForeground(QColor(TEAL["links"]))
                 det_table.setItem(row_i, col_i, item)
 
-        header_h = h_hdr.height() if h_hdr is not None else 32
+        header_h = h_hdr.height() if h_hdr is not None else 34
         rows_h = sum(det_table.rowHeight(r) for r in range(det_table.rowCount()))
         det_table.setFixedHeight(header_h + rows_h + 2)
         lay.addWidget(det_table)
@@ -2240,6 +2231,7 @@ class ResearchPage(QWidget):
         has_d1 = cmp_payload.setup.drive_1 is not None
         has_d2 = cmp_payload.setup.drive_2 is not None
         if has_d1 or has_d2:
+            lay.addSpacing(4)
             drv_title = QLabel("Знайдені параметри пасивних приводів", wrap)
             drv_title.setObjectName("SectionTitle")
             lay.addWidget(drv_title)
@@ -2253,18 +2245,18 @@ class ResearchPage(QWidget):
 
             drv_table = QTableWidget(len(cmp_payload.runs), len(drv_headers), wrap)
             drv_table.setHorizontalHeaderLabels(drv_headers)
-            
+
             self._align_table_headers(drv_table, left_cols=(0,))
             self._style_summary_table(drv_table, compact=True, selectable=False)
 
             dv_hdr = drv_table.verticalHeader()
             if dv_hdr is not None:
                 dv_hdr.setVisible(False)
-                dv_hdr.setDefaultSectionSize(34)
-                dv_hdr.setMinimumSectionSize(34)
+                dv_hdr.setDefaultSectionSize(36)
+                dv_hdr.setMinimumSectionSize(36)
             dh_hdr = drv_table.horizontalHeader()
             if dh_hdr is not None:
-                dh_hdr.setFixedHeight(32)
+                dh_hdr.setFixedHeight(34)
                 for c_i in range(len(drv_headers)):
                     mode = (
                         QHeaderView.ResizeMode.ResizeToContents
@@ -2302,13 +2294,56 @@ class ResearchPage(QWidget):
                     item.setTextAlignment(align | Qt.AlignmentFlag.AlignVCenter)
                     drv_table.setItem(row_i, col_i, item)
 
-            d_hh = dh_hdr.height() if dh_hdr is not None else 32
+            d_hh = dh_hdr.height() if dh_hdr is not None else 34
             d_rh = sum(drv_table.rowHeight(r) for r in range(drv_table.rowCount()))
             drv_table.setFixedHeight(d_hh + d_rh + 2)
             lay.addWidget(drv_table)
 
         return wrap
     
+    @staticmethod
+    def _format_compare_iter_tooltip(
+        cmp_payload: MethodsComparePayload,
+        run: OptimizationRunPayload,
+    ) -> str:
+        res = run.result
+        max_iter = run.options.max_iter
+        warm_it = getattr(res, "warm_iterations", 0)
+        main_it = max(0, res.iterations - warm_it)
+        lines: list[str] = []
+
+        if cmp_payload.warm_start:
+            lines.append(
+                f"Сума ітерацій за кроками n = 1…{cmp_payload.n_harmonics}: {_fmt_int(res.iterations)}"
+            )
+            if warm_it > 0:
+                lines.append(
+                    f"Зокрема попередній підбір приводів: {_fmt_int(warm_it)}, "
+                    f"основна оптимізація: {_fmt_int(main_it)}"
+                )
+            lines.append(f"Ліміт max_iter = {_fmt_int(max_iter)} діє на кожен окремий крок n")
+        else:
+            if warm_it > 0:
+                lines.append(
+                    f"Разом {_fmt_int(res.iterations)} ітер.: попередній підбір приводів {_fmt_int(warm_it)} "
+                    f"+ основна оптимізація {_fmt_int(main_it)}"
+                )
+            else:
+                lines.append(f"Основна оптимізація: {_fmt_int(res.iterations)} ітер.")
+
+            if res.starts > 1:
+                lines.append(
+                    f"Сума за {res.starts} стартами (ліміт max_iter = {_fmt_int(max_iter)} на кожен старт)"
+                )
+            else:
+                lines.append(
+                    f"Ліміт max_iter = {_fmt_int(max_iter)} діє лише на основну оптимізацію"
+                )
+
+        if not res.converged:
+            lines.append("* Досягнуто ліміт max_iter на основному етапі")
+        return "\n".join(lines)
+
     def _render_compare_views(self, cmp_payload: MethodsComparePayload) -> None:
         host = self._results_container
         lay = self._results_layout
@@ -2353,16 +2388,23 @@ class ResearchPage(QWidget):
         table = QTableWidget(len(cmp_payload.runs), len(headers), host)
         table.setHorizontalHeaderLabels(headers)
         self._align_table_headers(table, left_cols=(0,))
+        iter_hdr = table.horizontalHeaderItem(3)
+        if iter_hdr is not None:
+            iter_hdr.setToolTip(
+                "Сума ітерацій за кроками Warm Start (1 → n). Наведіть на число для розбивки."
+                if cmp_payload.warm_start
+                else "Загальна кількість ітерацій (включно з попереднім підбором приводів). Наведіть на число для розбивки."
+            )
         self._style_summary_table(table, compact=True)
 
         v_hdr = table.verticalHeader()
         if v_hdr is not None:
             v_hdr.setVisible(False)
-            v_hdr.setDefaultSectionSize(36)
-            v_hdr.setMinimumSectionSize(36)
+            v_hdr.setDefaultSectionSize(38)
+            v_hdr.setMinimumSectionSize(38)
         h_hdr = table.horizontalHeader()
         if h_hdr is not None:
-            h_hdr.setFixedHeight(34)
+            h_hdr.setFixedHeight(36)
             for c_i in range(len(headers)):
                 mode = (
                     QHeaderView.ResizeMode.Stretch
@@ -2388,19 +2430,63 @@ class ResearchPage(QWidget):
                 item = QTableWidgetItem(text)
                 align = Qt.AlignmentFlag.AlignLeft if col_i == 0 else Qt.AlignmentFlag.AlignRight
                 item.setTextAlignment(align | Qt.AlignmentFlag.AlignVCenter)
-                if col_i == 3 and not res.converged:
-                    item.setToolTip("Досягнуто ліміт ітерацій (max_iter)")
                 table.setItem(row_i, col_i, item)
 
-        header_h = h_hdr.height() if h_hdr is not None else 34
+        header_h = h_hdr.height() if h_hdr is not None else 36
         rows_h = sum(table.rowHeight(r) for r in range(table.rowCount()))
         table.setFixedHeight(header_h + rows_h + 2)
-        table.selectRow(self._selected_compare_row)
-        table.cellClicked.connect(self._on_compare_row_clicked)
-        table.cellDoubleClicked.connect(self._on_compare_row_double_clicked)
+        
         lay.addWidget(table)
 
+        has_limit = any(not r.result.converged for r in cmp_payload.runs)
+        has_warm_drives = any(
+            getattr(r.result, "warm_iterations", 0) > 0 for r in cmp_payload.runs
+        )
+        has_multistart = cmp_payload.options.restarts > 0
+        max_it = cmp_payload.options.max_iter
+        n_h = cmp_payload.n_harmonics
+        steps_range = f"1\u00a0→\u00a0{n_h}"
+
+        note_parts: list[str] = []
+        if cmp_payload.warm_start and n_h > 1:
+            if has_limit:
+                note_parts.append(
+                    f"* На кроці n\u00a0=\u00a0{n_h} досягнуто ліміт max_iter = {max_it} "
+                    "(діє на кожен крок окремо)."
+                )
+            extra = " та всіма стартами" if has_multistart else ""
+            note_parts.append(
+                f'"Ітер.", "Обчисл." і "Час" — сума за кроками Warm Start '
+                f"({steps_range}){extra}."
+            )
+        else:
+            if has_limit:
+                if has_multistart:
+                    tail = " та підбором приводів" if has_warm_drives else ""
+                    note_parts.append(
+                        f"* Досягнуто ліміт max_iter = {max_it} на одному зі стартів "
+                        f'(у "Ітер." показано суму за всіма стартами{tail}).'
+                    )
+                elif has_warm_drives:
+                    note_parts.append(
+                        f"* Досягнуто ліміт max_iter = {max_it} на основному етапі "
+                        '(у "Ітер." також враховано попередній підбір приводів).'
+                    )
+                else:
+                    note_parts.append(f"* Досягнуто ліміт max_iter = {max_it}.")
+            elif has_multistart:
+                note_parts.append(
+                    '"Ітер.", "Обчисл." і "Час" — сума за всіма стартами мультистарту.'
+                )
+
+        if note_parts:
+            note_lbl = QLabel(" ".join(note_parts), host)
+            note_lbl.setObjectName("SubText")
+            note_lbl.setWordWrap(True)
+            lay.addWidget(note_lbl)
+
         cur_run = cmp_payload.runs[self._selected_compare_row]
+        
         lay.addLayout(
             self._build_action_row(host, cur_run.method_name, self._open_selected_compare_in_calculation)
         )
@@ -2432,6 +2518,20 @@ class ResearchPage(QWidget):
         )
         self._active_plot_cards.append(card_cost)
         self._plots_layout.addWidget(card_cost)
+
+        if any(r.result.convergence_history for r in cmp_payload.runs):
+            fn_conv, fig_conv = build_methods_convergence_figure(cmp_payload)
+            card_conv = PlotCard(
+                title="Криві збіжності методів",
+                figure=fig_conv,
+                assets_dir=self.assets_dir,
+                default_filename=f"{stem}_{fn_conv}",
+                emphasized=False,
+                parent=self._plots_container,
+            )
+            self._active_plot_cards.append(card_conv)
+            self._plots_layout.addWidget(card_conv)
+
         self._plots_layout.addStretch(1)
 
     def _on_compare_row_clicked(self, row: int, _col: int) -> None:
@@ -2441,7 +2541,7 @@ class ResearchPage(QWidget):
         if self._selected_hint_lbl is not None:
             run = self._last_compare.runs[row]
             self._selected_hint_lbl.setText(
-                f"Обрано: <b>{run.method_name}</b>. Двічі клікніть рядок для детального перегляду."
+                f"Обрано: <b>{run.method_name}</b> · подвійний клік – деталі"
             )
             
     def _on_series_row_double_clicked(self, row: int, _col: int) -> None:

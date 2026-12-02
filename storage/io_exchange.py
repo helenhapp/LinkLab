@@ -468,6 +468,31 @@ def load_import_config(filepath: Path) -> dict[str, Any]:
         if tol_val is None:
             tol_val = _to_float(inp.get("epsilon"))
 
+        raw_res = raw.get("results")
+        res_dict: dict[str, Any] = raw_res if isinstance(raw_res, dict) else {}
+        solved_harmonics: list[dict[str, Any]] = []
+        raw_harms = res_dict.get("harmonics")
+        if isinstance(raw_harms, list):
+            for idx_h, item in enumerate(raw_harms, start=1):
+                if not isinstance(item, dict):
+                    continue
+                a1_list = [_to_float(v) for v in (item.get("a_1") or [])]
+                b1_list = [_to_float(v) for v in (item.get("b_1") or [])]
+                a2_list = [_to_float(v) for v in (item.get("a_2") or [])]
+                b2_list = [_to_float(v) for v in (item.get("b_2") or [])]
+                solved_harmonics.append(
+                    {
+                        "phase": _to_int(item.get("phase")) or idx_h,
+                        "a_1": [v if v is not None else 0.0 for v in a1_list],
+                        "b_1": [v if v is not None else 0.0 for v in b1_list],
+                        "a_2": [v if v is not None else 0.0 for v in a2_list],
+                        "b_2": [v if v is not None else 0.0 for v in b2_list],
+                    }
+                )
+
+        solved_d1 = _parse_drive_dict(res_dict.get("drive_1"))
+        solved_d2 = _parse_drive_dict(res_dict.get("drive_2"))
+
         return {
             "manipulator_id": _to_int(manip.get("id")),
             "manipulator_name": str(manip.get("name", "")).strip() or None,
@@ -499,6 +524,9 @@ def load_import_config(filepath: Path) -> dict[str, Any]:
             "warnings": warnings,
             "method": raw.get("method"),
             "method_key": raw.get("method_key"),
+            "solved_harmonics": solved_harmonics or None,
+            "solved_drive_1": solved_d1,
+            "solved_drive_2": solved_d2,
         }
 
     # 2. Формат консольних конфігів (configs/*.json)

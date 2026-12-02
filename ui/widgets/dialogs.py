@@ -323,9 +323,11 @@ class ToastNotification(QFrame):
         self._title_lbl = QLabel("Оптимізацію завершено", body)
         self._title_lbl.setStyleSheet("font-size: 15px; font-weight: 600; color: #1E1F24;")
         self._title_lbl.setWordWrap(True)
+        self._title_lbl.setFixedWidth(292)
         self._sub_lbl = QLabel("", body)
         self._sub_lbl.setObjectName("SubText")
         self._sub_lbl.setWordWrap(True)
+        self._sub_lbl.setFixedWidth(292)
         text_col.addWidget(self._title_lbl)
         text_col.addWidget(self._sub_lbl)
         body_layout.addLayout(text_col, 1)
@@ -378,14 +380,13 @@ class ToastNotification(QFrame):
         self._remaining_ms = duration_ms
         self._progress_ratio = 1.0
         
+        self.setMinimumHeight(0)
+        self.setMaximumHeight(16777215)
         lay = self.layout()
         if lay is not None:
+            lay.invalidate()
             lay.activate()
-        h = self.heightForWidth(self.width())
-        if h > 0:
-            self.resize(self.width(), h)
-        else:
-            self.adjustSize()
+        self.adjustSize()
         self.reposition()
         self.show()
         self.raise_()

@@ -43,7 +43,8 @@ from models import (
     PhaseHarmonics,
     TrajectoryLimits,
 )
-from optimization import OptimizerOptions
+from dynamics import compute_diagnostics
+from optimization import OptimizerOptions, build_baseline_result, evaluate_fixed_operation
 from reporting import format_limit_violations
 from storage.database import ManipulatorDatabase, ManipulatorRecord, PresetRecord
 
@@ -335,6 +336,57 @@ class _ConfirmPresetDeleteDialog(QDialog):
         lay.addLayout(btn_row)
  
 
+class _ImportSolutionDialog(QDialog):
+    """Запит при імпорті JSON зі збереженим розв'язком (z та параметри приводів)."""
+
+    def __init__(self, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self.setWindowTitle("Імпорт збереженого розв'язку")
+        self.setModal(True)
+        self.setFixedWidth(430)
+        self.setStyleSheet("QDialog { background-color: #FFFFFF; }")
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(24, 22, 24, 20)
+        lay.setSpacing(12)
+
+        title = QLabel("У файлі збережено знайдений розв'язок", self)
+        title.setObjectName("SectionTitle")
+        lay.addWidget(title)
+
+        body = QLabel(
+            "JSON-файл містить знайдені коефіцієнти вектора z і/або параметри пасивних приводів.\n\n"
+            "Підставити їх у форму та увімкнути режим розрахунку без оптимізації, щоб можна було "
+            "змінити, наприклад, масу вантажу m і одразу перерахувати енергію?",
+            self,
+        )
+        body.setObjectName("SubText")
+        body.setWordWrap(True)
+        lay.addWidget(body)
+
+        btn_row = QHBoxLayout()
+        btn_row.setContentsMargins(0, 8, 0, 0)
+        btn_row.setSpacing(10)
+        btn_row.addStretch(1)
+
+        inputs_only_btn = QPushButton("Лише вхідні умови", self)
+        inputs_only_btn.setObjectName("SecondaryButton")
+        inputs_only_btn.setFixedHeight(38)
+        inputs_only_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        inputs_only_btn.clicked.connect(self.reject)
+        btn_row.addWidget(inputs_only_btn)
+
+        apply_btn = QPushButton("Підставити розв'язок", self)
+        apply_btn.setObjectName("PrimaryButton")
+        apply_btn.setFixedHeight(38)
+        apply_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        apply_btn.setDefault(True)
+        apply_btn.clicked.connect(self.accept)
+        btn_row.addWidget(apply_btn)
+
+        lay.addLayout(btn_row)
+
+
 class _ManualZCellDelegate(QStyledItemDelegate):
     """Редактор клітинок ManualZTable на всю ширину клітинки з вирівнюванням праворуч."""
 
@@ -435,6 +487,8 @@ class OptimizationPage(QWidget):
         self._run_btn.setFixedHeight(38)
         self._run_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._run_btn.clicked.connect(self._on_optimize_clicked)
+        self._run_btn.ensurePolished()
+        self._run_btn.setFixedWidth(self._run_btn.sizeHint().width())
         h_layout.addWidget(self._run_btn)
 
         layout.addWidget(header)
@@ -598,8 +652,9 @@ class OptimizationPage(QWidget):
             self._n_input.set_int_value(None)
 
             self._manual_z_cache.clear()
+            self._eval_only_chk.setChecked(False)
             self._z_radio_zero.setChecked(True)
-            self._update_z_ui()
+            self._on_eval_only_toggled(False)
 
             for key in ("c1", "theta1", "k1", "c2", "theta2", "k2"):
                 self._drive_inputs[key].set_value(None)
@@ -967,7 +1022,7 @@ class OptimizationPage(QWidget):
         n_row.setSpacing(12)
 
         self._n_input = IntInput(
-            min_val=1,
+            min_val=0,
             max_val=20,
             placeholder="",
             alignment=Qt.AlignmentFlag.AlignLeft,
@@ -983,9 +1038,28 @@ class OptimizationPage(QWidget):
         n_row.addStretch(1)
         sec.addLayout(n_row)
 
-        start_cap = QLabel("Стартові коефіцієнти тригонометричного ряду", parent)
-        start_cap.setObjectName("FieldLabel")
-        sec.addWidget(start_cap)
+        eval_box = QVBoxLayout()
+        eval_box.setContentsMargins(0, 2, 0, 2)
+        eval_box.setSpacing(3)
+
+        self._eval_only_chk = StyledCheckBox("Лише розрахунок (без оптимізації)", parent=parent)
+        self._eval_only_chk.setChecked(False)
+        self._eval_only_chk.toggled.connect(self._on_eval_only_toggled)
+        eval_box.addWidget(self._eval_only_chk)
+
+        eval_hint = QLabel(
+            "Обчислює енергію та графіки для заданих z і приводів без оптимізації.",
+            parent,
+        )
+        eval_hint.setObjectName("SubText")
+        eval_hint.setWordWrap(True)
+        eval_hint.setContentsMargins(28, 0, 0, 0)
+        eval_box.addWidget(eval_hint)
+        sec.addLayout(eval_box)
+
+        self._z_start_cap = QLabel("Стартові коефіцієнти тригонометричного ряду", parent)
+        self._z_start_cap.setObjectName("FieldLabel")
+        sec.addWidget(self._z_start_cap)
 
         radio_col = QVBoxLayout()
         radio_col.setContentsMargins(0, 0, 0, 0)
@@ -1527,10 +1601,10 @@ class OptimizationPage(QWidget):
         lbl.setStyleSheet("font-size: 14px; color: #1E1F24; background: transparent; border: none;")
         lay.addWidget(lbl, 1)
 
-        btn = QPushButton("Оптимізувати", banner)
-        btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn.setFixedHeight(36)
-        btn.setStyleSheet(
+        self._stale_run_btn = QPushButton("Оптимізувати", banner)
+        self._stale_run_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._stale_run_btn.setFixedHeight(36)
+        self._stale_run_btn.setStyleSheet(
             f"QPushButton {{"
             f"  background-color: #FFFFFF;"
             f"  color: {TEAL['text']};"
@@ -1542,8 +1616,10 @@ class OptimizationPage(QWidget):
             f"}}"
             f"QPushButton:hover {{ background-color: {TEAL['interactive1']}; }}"
         )
-        btn.clicked.connect(self._on_optimize_clicked)
-        lay.addWidget(btn)
+        self._stale_run_btn.ensurePolished()
+        self._stale_run_btn.setFixedWidth(self._stale_run_btn.sizeHint().width())
+        self._stale_run_btn.clicked.connect(self._on_optimize_clicked)
+        lay.addWidget(self._stale_run_btn)
         return banner
 
     def _connect_stale_signals(self) -> None:
@@ -1730,8 +1806,9 @@ class OptimizationPage(QWidget):
     def _sync_drive_enabled_state(self, joint: int) -> None:
         enabled = self._toggle_d1.isChecked() if joint == 1 else self._toggle_d2.isChecked()
         keys = ("c1", "theta1", "k1") if joint == 1 else ("c2", "theta2", "k2")
+        eval_only = self._eval_only_chk.isChecked()
         for key in keys:
-            self._drive_checks[key].setEnabled(enabled)
+            self._drive_checks[key].setEnabled(enabled and not eval_only)
             self._drive_inputs[key].setEnabled(enabled)
             if not enabled:
                 self._drive_inputs[key].set_invalid(False)
@@ -1800,16 +1877,36 @@ class OptimizationPage(QWidget):
             return [2]
         return [1, 2]
     
+    def _on_eval_only_toggled(self, checked: bool) -> None:
+        btn_text = "Обчислити" if checked else "Оптимізувати"
+        self._run_btn.setText(btn_text)
+        if hasattr(self, "_stale_run_btn"):
+            self._stale_run_btn.setText(btn_text)
+        self._method_combo.setEnabled(not checked)
+        self._z_start_cap.setText(
+            "Коефіцієнти тригонометричного ряду"
+            if checked
+            else "Стартові коефіцієнти тригонометричного ряду"
+        )
+        self._z_radio_warm.setEnabled(not checked)
+        if checked and self._z_radio_warm.isChecked():
+            self._z_radio_zero.setChecked(True)
+        self._sync_drive_enabled_state(1)
+        self._sync_drive_enabled_state(2)
+        self._update_z_ui()
+
     def _update_z_ui(self) -> None:
         mode = self._mode_seg.current_key()
         mult = 8 if mode == "cycle" else 4
         n = self._n_input.int_value()
-        if n is None or n < 1:
+        if n is None:
             self._z_size_lbl.setText(f"розмір z = {mult}n")
+        elif n == 0:
+            self._z_size_lbl.setText("розмір z = 0 (кубічний поліном)")
         else:
             self._z_size_lbl.setText(f"розмір z = {mult}n = {mult * n}")
 
-        warm = self._z_radio_warm.isChecked()
+        warm = self._z_radio_warm.isChecked() and not self._eval_only_chk.isChecked()
         self._warm_z_hint.setVisible(warm)
         if warm:
             if n is not None and n >= 2:
@@ -1978,12 +2075,19 @@ class OptimizationPage(QWidget):
             else:
                 t2_val = v
 
-        # 3. Кількість гармонік n (одне значення або серія)
+        # 3. Кількість гармонік n (при прямому розрахунку допускається n = 0)
+        eval_only = self._eval_only_chk.isChecked()
+        min_n = 0 if eval_only else 1
         n_harmonics = self._n_input.int_value()
-        if n_harmonics is None or n_harmonics < 1:
-            self._n_input.set_invalid(True, "Кількість гармонік n має бути цілим числом ≥ 1.")
-            errors.append("Вкажіть кількість гармонік n (ціле число ≥ 1).")
-            n_harmonics = 1
+        if n_harmonics is None or n_harmonics < min_n:
+            msg_n = (
+                "Кількість гармонік n має бути цілим числом ≥ 0."
+                if eval_only
+                else "Кількість гармонік n має бути цілим числом ≥ 1."
+            )
+            self._n_input.set_invalid(True, msg_n)
+            errors.append(msg_n)
+            n_harmonics = min_n
 
         # 4. Пасивні приводи (усі θ в радіанах; стартове значення має бути в [min; max])
         def read_drive(joint: int) -> Optional[PassiveDriveSetup]:
@@ -2038,7 +2142,7 @@ class OptimizationPage(QWidget):
 
         # 5. Ручний стартовий вектор z (із двох окремих таблиць по фазах)
         manual_harmonics: Optional[list[PhaseHarmonics]] = None
-        if self._z_radio_manual.isChecked() and self._n_input.int_value() is not None:
+        if self._z_radio_manual.isChecked() and n_harmonics >= 1:
             manual_harmonics = []
             for p_num in self._active_phase_indices():
                 table = self._manual_z_table_1 if p_num == 1 else self._manual_z_table_2
@@ -2196,6 +2300,10 @@ class OptimizationPage(QWidget):
             return
         rec, setup, n_harmonics, options, manual_harmonics = collected
 
+        if self._eval_only_chk.isChecked():
+            self._run_fixed_evaluation(rec, setup, n_harmonics, options, manual_harmonics)
+            return
+
         self._run_btn.setEnabled(False)
         self._progress_dialog = ProgressDialog(self.window())
         self._worker = OptimizationWorker(
@@ -2219,6 +2327,146 @@ class OptimizationPage(QWidget):
         self._progress_dialog.show()
         worker = self._worker
         QTimer.singleShot(25, lambda: self._start_worker_if_active(worker))
+
+    def _run_fixed_evaluation(
+        self,
+        rec: ManipulatorRecord,
+        setup: ExperimentSetup,
+        n_harmonics: int,
+        options: OptimizerOptions,
+        manual_harmonics: Optional[list[PhaseHarmonics]],
+    ) -> None:
+        try:
+            phases = setup.get_phases()
+            g_val = setup.get_g()
+            baseline = build_baseline_result(setup)
+            diag_before = compute_diagnostics(
+                setup.manipulator, phases, baseline, g=g_val, num_points=setup.num_points
+            )
+            result = evaluate_fixed_operation(
+                setup, n_harmonics=n_harmonics, harmonics_override=manual_harmonics
+            )
+            diag_after = compute_diagnostics(
+                setup.manipulator, phases, result, g=g_val, num_points=setup.num_points
+            )
+
+            active_only_result: Optional[ExperimentResult] = None
+            diag_active_only = None
+            if self._compare_drives_chk.isChecked() and setup.has_drives():
+                setup_no_drives = setup.without_drives()
+                active_only_result = evaluate_fixed_operation(
+                    setup_no_drives, n_harmonics=n_harmonics, harmonics_override=manual_harmonics
+                )
+                diag_active_only = compute_diagnostics(
+                    setup_no_drives.manipulator,
+                    phases,
+                    active_only_result,
+                    g=g_val,
+                    num_points=setup_no_drives.num_points,
+                )
+
+            payload = OptimizationRunPayload(
+                manipulator_record=rec,
+                setup=setup,
+                n_harmonics=n_harmonics,
+                options=options,
+                method_name="Прямий розрахунок (без оптимізації)",
+                baseline=baseline,
+                result=result,
+                diag_before=diag_before,
+                diag_after=diag_after,
+                active_only_result=active_only_result,
+                diag_active_only=diag_active_only,
+                warm_start=False,
+            )
+        except Exception as exc:
+            self._show_error(f"Помилка розрахунку: {exc}")
+            return
+
+        self._last_payload = payload
+        self._stale_banner.hide()
+        self._stale_banner_wrap.hide()
+        self._render_results(payload)
+        self._render_plots(payload)
+        self._render_kinograms(payload)
+        self._right_outer_stack.setCurrentIndex(1)
+        self._set_right_tab("results")
+        self._export_btn.setEnabled(True)
+
+        change_str = _fmt_change_pct(payload.baseline.optimal_energy, payload.result.optimal_energy)
+        self.toastRequested.emit(
+            "Розрахунок завершено",
+            f"E = {_fmt_num(payload.result.optimal_energy, 2)} Дж ({change_str})",
+        )
+
+    @staticmethod
+    def _round_drive_param(value: Optional[float], decimals: int = 4) -> Optional[float]:
+        if value is None:
+            return None
+        rounded = round(float(value), decimals)
+        return 0.0 if abs(rounded) < 10 ** (-decimals) else rounded
+
+    def _apply_last_result_to_form(self) -> None:
+        if self._last_payload is None:
+            return
+        payload = self._last_payload
+        setup = payload.setup
+        res = payload.result
+
+        self._clear_validation()
+        self._suppress_stale = True
+        try:
+            self._n_input.set_int_value(payload.n_harmonics)
+            self._manual_z_cache.clear()
+            phase_nums = [1] if setup.mode == "phase1" else ([2] if setup.mode == "phase2" else [1, 2])
+            for p_num, harm in zip(phase_nums, res.harmonics):
+                for k_idx in range(harm.n):
+                    k = k_idx + 1
+                    for col_i, val in (
+                        (1, float(harm.a_1[k_idx])),
+                        (2, float(harm.b_1[k_idx])),
+                        (3, float(harm.a_2[k_idx])),
+                        (4, float(harm.b_2[k_idx])),
+                    ):
+                        txt = f"{val:.6f}".rstrip("0").rstrip(".")
+                        if txt in ("", "-0"):
+                            txt = "0"
+                        self._manual_z_cache[(p_num, k, col_i)] = txt
+
+            if payload.n_harmonics > 0:
+                self._z_radio_manual.setChecked(True)
+            else:
+                self._z_radio_zero.setChecked(True)
+
+            for joint, d_setup, d_res in (
+                (1, setup.drive_1, res.drive_1),
+                (2, setup.drive_2, res.drive_2),
+            ):
+                toggle = self._toggle_d1 if joint == 1 else self._toggle_d2
+                keys = ("c1", "theta1", "k1") if joint == 1 else ("c2", "theta2", "k2")
+                if d_setup is not None and d_res is not None:
+                    toggle.setChecked(True)
+                    self._drive_inputs[keys[0]].set_value(self._round_drive_param(d_res.c))
+                    theta_ui = round_angle_for_input(
+                        rad_to_display(float(d_res.theta), self._angle_unit),
+                        self._angle_unit,
+                    )
+                    self._drive_inputs[keys[1]].set_value(theta_ui)
+                    self._drive_inputs[keys[2]].set_value(self._round_drive_param(d_res.k))
+                    for k_name in keys:
+                        self._drive_checks[k_name].setChecked(False)
+                else:
+                    toggle.setChecked(False)
+
+            self._eval_only_chk.setChecked(True)
+            self._on_eval_only_toggled(True)
+        finally:
+            self._suppress_stale = False
+
+        self.toastRequested.emit(
+            "Параметри підставлено у форму",
+            'Змініть умови й натисніть "Обчислити".',
+        )
 
     def _start_worker_if_active(self, worker: OptimizationWorker) -> None:
         if self._worker is worker and not worker.isRunning():
@@ -2332,10 +2580,35 @@ class OptimizationPage(QWidget):
         setup = payload.setup
         phases = setup.get_phases()
 
-        title = QLabel("Результати оптимізації", host)
+        is_eval_only = (
+            res.iterations == 0 and payload.method_name.startswith("Прямий розрахунок")
+        )
+        title = QLabel("Результати розрахунку" if is_eval_only else "Результати оптимізації", host)
         title.setObjectName("PageTitle")
         title.setWordWrap(True)
         lay.addWidget(title)
+
+        if not is_eval_only:
+            reuse_row = QHBoxLayout()
+            reuse_row.setContentsMargins(0, 0, 0, 2)
+            reuse_row.setSpacing(10)
+
+            reuse_hint = QLabel(
+                "Перенести знайдені z і приводи у форму для тестування інших умов без оптимізації.",
+                host,
+            )
+            reuse_hint.setObjectName("SubText")
+            reuse_hint.setWordWrap(True)
+            reuse_row.addWidget(reuse_hint, 1)
+
+            reuse_btn = QPushButton("Підставити у форму", host)
+            reuse_btn.setObjectName("OutlineTealButton")
+            reuse_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            reuse_btn.setFixedHeight(32)
+            reuse_btn.setStyleSheet("font-size: 12.5px; padding: 0 12px;")
+            reuse_btn.clicked.connect(self._apply_last_result_to_form)
+            reuse_row.addWidget(reuse_btn)
+            lay.addLayout(reuse_row)
 
         violations = format_limit_violations(setup.limits, payload.diag_after)
         if violations:
@@ -2393,12 +2666,21 @@ class OptimizationPage(QWidget):
         if res.starts > 1:
             line1_parts.append(f"кращий\u00a0старт\u00a0{res.best_start + 1}/{res.starts}")
 
-        line2_parts = [
-            f"Ітерацій:\u00a0{_fmt_int(res.iterations)}",
-            f"Обчислень\u00a0цільової\u00a0функції:\u00a0{_fmt_int(res.func_evals)}",
-        ]
+        if is_eval_only:
+            base_note = (
+                "Базове значення (зліва): при z = 0, без пасивних приводів"
+                if setup.has_drives()
+                else "Базове значення (зліва): при z = 0 (кубічний поліном без приводів)"
+            )
+            meta_text = " · ".join(line1_parts) + "\n" + base_note
+        else:
+            line2_parts = [
+                f"Ітерацій:\u00a0{_fmt_int(res.iterations)}",
+                f"Обчислень\u00a0цільової\u00a0функції:\u00a0{_fmt_int(res.func_evals)}",
+            ]
+            meta_text = " · ".join(line1_parts) + "\n" + " · ".join(line2_parts)
 
-        meta_lbl = QLabel(" · ".join(line1_parts) + "\n" + " · ".join(line2_parts), host)
+        meta_lbl = QLabel(meta_text, host)
         meta_lbl.setObjectName("SubText")
         meta_lbl.setWordWrap(True)
         lay.addWidget(meta_lbl)
@@ -2418,21 +2700,33 @@ class OptimizationPage(QWidget):
             lay.addWidget(iter_note)
 
         # Одна таблиця енергії по фазах (зі стовпцем порівняння, якщо ввімкнено галочку)
-        lay.addWidget(_TableScrollWrap(self._build_energy_table(host, setup, base, res, payload.active_only_result), host))
+        lay.addWidget(
+            _TableScrollWrap(
+                self._build_energy_table(host, setup, base, res, payload.active_only_result, is_eval_only=is_eval_only),
+                host,
+            )
+        )
 
         if payload.active_only_result is not None:
             act = payload.active_only_result
             diff_j = res.optimal_energy - act.optimal_energy
             diff_pct = _fmt_change_pct(act.optimal_energy, res.optimal_energy)
-            cmp_banner = QLabel(
-                f"Внесок пасивних приводів відносно оптимізації без них: "
-                f"{_fmt_num(act.optimal_energy, 2)} → {_fmt_num(res.optimal_energy, 2)} Дж "
-                f"({diff_j:+.2f} Дж, {diff_pct}). "
-                f"Без приводів: {_fmt_duration(act.elapsed_time)}, "
-                f"ітерацій: {_fmt_int(act.iterations)}, "
-                f"обчислень цільової функції: {_fmt_int(act.func_evals)}.",
-                host,
-            )
+            if is_eval_only:
+                cmp_text = (
+                    f"Внесок пасивних приводів для цієї траєкторії: "
+                    f"{_fmt_num(act.optimal_energy, 2)} → {_fmt_num(res.optimal_energy, 2)} Дж "
+                    f"({diff_j:+.2f} Дж, {diff_pct})."
+                )
+            else:
+                cmp_text = (
+                    f"Внесок пасивних приводів відносно оптимізації без них: "
+                    f"{_fmt_num(act.optimal_energy, 2)} → {_fmt_num(res.optimal_energy, 2)} Дж "
+                    f"({diff_j:+.2f} Дж, {diff_pct}). "
+                    f"Без приводів: {_fmt_duration(act.elapsed_time)}, "
+                    f"ітерацій: {_fmt_int(act.iterations)}, "
+                    f"обчислень цільової функції: {_fmt_int(act.func_evals)}."
+                )
+            cmp_banner = QLabel(cmp_text, host)
             cmp_banner.setObjectName("InfoBanner")
             cmp_banner.setWordWrap(True)
             lay.addWidget(cmp_banner)
@@ -2460,10 +2754,20 @@ class OptimizationPage(QWidget):
         lay.addWidget(drives_sec)
         lay.addWidget(_h_rule(host))
 
-        z_sec = CollapsibleSection("Оптимізований вектор z", self.assets_dir, expanded=True, parent=host)
-        z_sec.content_layout.addWidget(
-            _TableScrollWrap(self._build_result_z_table(z_sec.content, setup, res), z_sec.content)
-        )
+        z_sec_title = "Заданий вектор z" if is_eval_only else "Оптимізований вектор z"
+        z_sec = CollapsibleSection(z_sec_title, self.assets_dir, expanded=True, parent=host)
+        if payload.n_harmonics > 0:
+            z_sec.content_layout.addWidget(
+                _TableScrollWrap(self._build_result_z_table(z_sec.content, setup, res), z_sec.content)
+            )
+        else:
+            no_z_lbl = QLabel(
+                "Гармоніки не використовуються (n = 0 — чистий кубічний поліном).",
+                z_sec.content,
+            )
+            no_z_lbl.setObjectName("SubText")
+            no_z_lbl.setWordWrap(True)
+            z_sec.content_layout.addWidget(no_z_lbl)
         lay.addWidget(z_sec)
         lay.addWidget(_h_rule(host))
 
@@ -2537,6 +2841,7 @@ class OptimizationPage(QWidget):
         base: ExperimentResult,
         res: ExperimentResult,
         active_only: Optional[ExperimentResult] = None,
+        is_eval_only: bool = False,
     ) -> QWidget:
         box = QWidget(parent)
         grid = QGridLayout(box)
@@ -2544,11 +2849,14 @@ class OptimizationPage(QWidget):
         grid.setHorizontalSpacing(12)
         grid.setVerticalSpacing(8)
 
+        base_hdr = "z = 0, Дж" if is_eval_only else "До, Дж"
+        res_hdr = "Розрахунок, Дж" if is_eval_only else "Після, Дж"
+
         has_cmp = active_only is not None
         if has_cmp:
             headers = [
                 ("Фаза", Qt.AlignmentFlag.AlignLeft),
-                ("До, Дж", Qt.AlignmentFlag.AlignRight),
+                (base_hdr, Qt.AlignmentFlag.AlignRight),
                 ("Без прив., Дж", Qt.AlignmentFlag.AlignRight),
                 ("З прив., Дж", Qt.AlignmentFlag.AlignRight),
                 ("Зміна", Qt.AlignmentFlag.AlignRight),
@@ -2556,8 +2864,8 @@ class OptimizationPage(QWidget):
         else:
             headers = [
                 ("Фаза", Qt.AlignmentFlag.AlignLeft),
-                ("До, Дж", Qt.AlignmentFlag.AlignRight),
-                ("Після, Дж", Qt.AlignmentFlag.AlignRight),
+                (base_hdr, Qt.AlignmentFlag.AlignRight),
+                (res_hdr, Qt.AlignmentFlag.AlignRight),
                 ("Зміна", Qt.AlignmentFlag.AlignRight),
             ]
         ncols = len(headers)
@@ -3056,10 +3364,27 @@ class OptimizationPage(QWidget):
             self._show_error(f"Не вдалося прочитати JSON-файл: {exc}")
             return
 
+        has_solved = bool(
+            cfg.get("solved_harmonics")
+            or cfg.get("solved_drive_1") is not None
+            or cfg.get("solved_drive_2") is not None
+        )
+        apply_solved = False
+        if has_solved:
+            dlg = _ImportSolutionDialog(parent=self)
+            apply_solved = dlg.exec() == QDialog.DialogCode.Accepted
+            if apply_solved:
+                cfg["apply_solved"] = True
+
         warnings = self._apply_imported_config(cfg)
         self._preset_combo.setCurrentIndex(0)
         if warnings:
             self.toastRequested.emit("Параметри імпортовано з примітками", warnings[0])
+        elif apply_solved:
+            self.toastRequested.emit(
+                "Розв'язок імпортовано",
+                "Коефіцієнти z і приводи підставлено (режим без оптимізації).",
+            )
         else:
             self.toastRequested.emit("Параметри імпортовано", Path(path_str).name)
 
@@ -3136,16 +3461,52 @@ class OptimizationPage(QWidget):
             self._mass_input.set_value(cfg.get("payload_mass"))
             self._n_input.set_int_value(cfg.get("n_harmonics"))
 
+            apply_solved = bool(cfg.get("apply_solved", False))
             self._manual_z_cache.clear()
-            if cfg.get("warm_start"):
-                self._z_radio_warm.setChecked(True)
+            if apply_solved:
+                solved_harms = cfg.get("solved_harmonics") or []
+                phase_nums = [1] if mode == "phase1" else ([2] if mode == "phase2" else [1, 2])
+                for p_num, h_dict in zip(phase_nums, solved_harms):
+                    if not isinstance(h_dict, dict):
+                        continue
+                    a1_vals = h_dict.get("a_1") or []
+                    b1_vals = h_dict.get("b_1") or []
+                    a2_vals = h_dict.get("a_2") or []
+                    b2_vals = h_dict.get("b_2") or []
+                    n_len = max(len(a1_vals), len(b1_vals), len(a2_vals), len(b2_vals))
+                    for k_idx in range(n_len):
+                        k = k_idx + 1
+                        for col_i, arr in ((1, a1_vals), (2, b1_vals), (3, a2_vals), (4, b2_vals)):
+                            val = float(arr[k_idx]) if k_idx < len(arr) else 0.0
+                            txt = f"{val:.6f}".rstrip("0").rstrip(".")
+                            if txt in ("", "-0"):
+                                txt = "0"
+                            self._manual_z_cache[(p_num, k, col_i)] = txt
+                n_now = self._n_input.int_value()
+                if n_now is not None and n_now > 0 and solved_harms:
+                    self._z_radio_manual.setChecked(True)
+                else:
+                    self._z_radio_zero.setChecked(True)
+                self._eval_only_chk.setChecked(True)
             else:
-                self._z_radio_zero.setChecked(True)
-            self._update_z_ui()
+                self._eval_only_chk.setChecked(False)
+                if cfg.get("warm_start"):
+                    self._z_radio_warm.setChecked(True)
+                else:
+                    self._z_radio_zero.setChecked(True)
+            self._on_eval_only_toggled(self._eval_only_chk.isChecked())
 
             # 4. Пасивні приводи
-            d1 = cfg.get("drive_1")
-            d2 = cfg.get("drive_2")
+            d1 = (
+                cfg.get("solved_drive_1")
+                if (apply_solved and cfg.get("solved_drive_1") is not None)
+                else cfg.get("drive_1")
+            )
+            d2 = (
+                cfg.get("solved_drive_2")
+                if (apply_solved and cfg.get("solved_drive_2") is not None)
+                else cfg.get("drive_2")
+            )
             use_d1 = cfg.get("use_drive_1")
             use_d2 = cfg.get("use_drive_2")
             if use_d1 is None:
@@ -3159,16 +3520,22 @@ class OptimizationPage(QWidget):
             for joint, d_cfg in ((1, d1), (2, d2)):
                 keys = ("c1", "theta1", "k1") if joint == 1 else ("c2", "theta2", "k2")
                 if isinstance(d_cfg, dict):
-                    self._drive_inputs[keys[0]].set_value(d_cfg.get("c"))
+                    self._drive_inputs[keys[0]].set_value(self._round_drive_param(d_cfg.get("c")))
                     self._drive_inputs[keys[1]].set_value(_rad_to_ui(d_cfg.get("theta")))
-                    self._drive_inputs[keys[2]].set_value(d_cfg.get("k"))
-                    self._drive_checks[keys[0]].setChecked(bool(d_cfg.get("optimize_c", True)))
-                    self._drive_checks[keys[1]].setChecked(bool(d_cfg.get("optimize_theta", True)))
-                    self._drive_checks[keys[2]].setChecked(bool(d_cfg.get("optimize_k", True)))
+                    self._drive_inputs[keys[2]].set_value(self._round_drive_param(d_cfg.get("k")))
+                    self._drive_checks[keys[0]].setChecked(
+                        False if apply_solved else bool(d_cfg.get("optimize_c", True))
+                    )
+                    self._drive_checks[keys[1]].setChecked(
+                        False if apply_solved else bool(d_cfg.get("optimize_theta", True))
+                    )
+                    self._drive_checks[keys[2]].setChecked(
+                        False if apply_solved else bool(d_cfg.get("optimize_k", True))
+                    )
                 else:
                     for k in keys:
                         self._drive_inputs[k].set_value(None)
-                        self._drive_checks[k].setChecked(True)
+                        self._drive_checks[k].setChecked(not apply_solved)
 
             self._sync_drive_enabled_state(1)
             self._sync_drive_enabled_state(2)

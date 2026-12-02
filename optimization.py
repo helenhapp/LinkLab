@@ -584,6 +584,55 @@ def build_baseline_result(setup):
                             disabled_drive(), disabled_drive())
 
 
+def evaluate_fixed_operation(setup, n_harmonics=0, harmonics_override=None):
+    """Прямий розрахунок енергії для заданих гармонік z і поточних приводів (без оптимізації)."""
+    time_start = time.perf_counter()
+    manipulator = setup.manipulator
+    phases = setup.get_phases()
+    num_phases = len(phases)
+    num_points = setup.num_points
+    g = setup.get_g()
+
+    zero_list = [zero_harmonics(n_harmonics) for _ in phases]
+    if harmonics_override is not None:
+        if len(harmonics_override) != num_phases:
+            raise ValueError("harmonics_override має іншу кількість фаз.")
+        harmonics_list = [h.padded(n_harmonics) for h in harmonics_override]
+    else:
+        harmonics_list = zero_list
+
+    initial_energy = compute_total_energy(
+        manipulator, phases, zero_list, num_points, None, None, g
+    )
+
+    drive_1_arg = setup.drive_1.initial if setup.drive_1 is not None else None
+    drive_2_arg = setup.drive_2.initial if setup.drive_2 is not None else None
+    phase_energies = compute_phase_energies(
+        manipulator, phases, harmonics_list, num_points, drive_1_arg, drive_2_arg, g
+    )
+
+    drive_1_res = setup.drive_1.initial if setup.drive_1 is not None else disabled_drive()
+    drive_2_res = setup.drive_2.initial if setup.drive_2 is not None else disabled_drive()
+
+    return ExperimentResult(
+        initial_energy=initial_energy,
+        optimal_energy=sum(phase_energies),
+        phase_energies=phase_energies,
+        harmonics=harmonics_list,
+        drive_1=drive_1_res,
+        drive_2=drive_2_res,
+        iterations=0,
+        func_evals=1,
+        elapsed_time=time.perf_counter() - time_start,
+        starts=1,
+        best_start=0,
+        converged=True,
+        start_energies=[],
+        convergence_history=[],
+        warm_iterations=0,
+    )
+
+
 def random_drive(rng, drive_setup):
     """Випадкові параметри приводу в межах Ω (зафіксовані параметри лишаються початковими)."""
     if drive_setup is None:

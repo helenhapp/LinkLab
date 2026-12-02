@@ -130,4 +130,28 @@ def test_should_stop_cancels_cleanly(make_setup):
 
     with pytest.raises(OptimizationCancelled):
         optimize_operation(setup, n_harmonics=2, options=opts)
-        
+
+
+def test_contradictory_boundary_angle_limits_raise_in_optimization(make_setup):
+    """Суперечливі обмеження на крайові кути відхиляються до запуску оптимізатора."""
+    setup = make_setup(
+        mode="phase1",
+        g=9.81,
+        use_drive_1=False,
+        use_drive_2=False,
+        angle_set={
+            "alpha_1_start_deg": 0.0,
+            "alpha_1_end_deg": 45.0,
+            "alpha_2_start_deg": 0.0,
+            "alpha_2_end_deg": 60.0,
+        },
+        limits={"alpha_1_range_deg": [-10.0, 40.0]},
+    )
+
+    with pytest.raises(ValueError, match="Крайові кути"):
+        optimize_operation(setup, n_harmonics=1, options=OptimizerOptions(max_iter=20))
+
+    # Прямий розрахунок при цьому лишається доступним для діагностики порушень
+    eval_res = evaluate_fixed_operation(setup, n_harmonics=0)
+    assert eval_res.optimal_energy > 0.0
+           

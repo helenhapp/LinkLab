@@ -527,15 +527,18 @@ def minimize_with_penalty(problem, x_base, free_mask, bounds_map, scales, constr
         )
         total_iterations += iterations
 
-        # Якщо штрафний доданок за обмеження на рух малий — зупиняємось
-        energy, penalty = function.evaluate(u)
+        # Зупиняємось, коли порушення V достатньо мале (√V < 0.1% і малий r·V, або √V ≤ 0.01%)
+        x_curr = transform.decode(u)
+        energy, violation = problem.evaluate(x_curr)
+        penalty = r * violation
         if options.verbose:
-            print("Штраф r·V = " + format(penalty, ".2e"))
-        if np.isfinite(energy) and penalty < max(epsilon, 1e-3):
+            print("Штраф r·V = " + format(penalty, ".2e") + ", V = " + format(violation, ".2e"))
+        feasible = (violation < 1e-6 and penalty < max(epsilon, 1e-3)) or violation <= 1e-8
+        if np.isfinite(energy) and feasible:
             converged = step_converged
             break
         # Повертаємо u у головний період [-π/2, π/2] перед наступним штрафним кроком
-        u = transform.encode(transform.decode(u))
+        u = transform.encode(x_curr)
         r = r * options.beta
 
     return transform.decode(u), total_iterations, converged
@@ -704,6 +707,27 @@ def run_one_start(problem, x_start, use_warm_start, free_mask, warm_mask, bounds
     return x, warm_iters + main_iterations, converged, warm_iters
 
 
+def validate_boundary_angle_limits(setup):
+    """Перевіряє, що крайові кути не суперечать обмеженням alpha_1_range / alpha_2_range."""
+    limits = setup.limits
+    if limits is None:
+        return
+    ang = setup.operation.angles
+    checks = (
+        ("α₁", ang.alpha_1_start, ang.alpha_1_end, limits.alpha_1_range),
+        ("α₂", ang.alpha_2_start, ang.alpha_2_end, limits.alpha_2_range),
+    )
+    for name, a_start, a_end, bounds in checks:
+        if bounds is None:
+            continue
+        lo, hi = bounds
+        if not (lo - 1e-9 <= a_start <= hi + 1e-9) or not (lo - 1e-9 <= a_end <= hi + 1e-9):
+            raise ValueError(
+                f"Крайові кути {name} ({np.degrees(a_start):.1f}° → {np.degrees(a_end):.1f}°) "
+                f"виходять за межі обмеження [{np.degrees(lo):.1f}°; {np.degrees(hi):.1f}°]."
+            )
+
+
 def optimize_operation(setup, n_harmonics=1, initial_guess=None, options=None,
                        start_harmonics_override=None):
     """Параметрична оптимізація для заданого експерименту. Повертає ExperimentResult.
@@ -717,6 +741,7 @@ def optimize_operation(setup, n_harmonics=1, initial_guess=None, options=None,
     """
     if options is None:
         options = OptimizerOptions()
+    validate_boundary_angle_limits(setup)
     time_start = time.perf_counter()
 
     manipulator = setup.manipulator

@@ -132,6 +132,7 @@ class OptimizationWorker(QThread):
                 t_stage = time.perf_counter()
                 prev_res: Optional[ExperimentResult] = None
                 total_iters = 0
+                total_warm_iters = 0
                 total_evals = 0
                 for k in range(1, self._n_harmonics + 1):
                     if self._stop_event.is_set():
@@ -149,6 +150,7 @@ class OptimizationWorker(QThread):
                     if self._stop_event.is_set():
                         return None
                     total_iters += step_res.iterations
+                    total_warm_iters += step_res.warm_iterations
                     total_evals += step_res.func_evals
                     prev_res = step_res
 
@@ -167,6 +169,7 @@ class OptimizationWorker(QThread):
                     best_start=prev_res.best_start,
                     converged=prev_res.converged,
                     start_energies=prev_res.start_energies,
+                    warm_iterations=total_warm_iters,
                 )
 
             active_only_result: Optional[ExperimentResult] = None

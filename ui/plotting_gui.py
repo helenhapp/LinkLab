@@ -949,9 +949,14 @@ def find_series_n_plateau_index(
     series: SeriesNRunPayload,
     frac_gain: float = 0.985,
     max_rel_gap: float = 0.03,
+    max_tail_rel_drop: float = 0.01,
 ) -> Optional[int]:
     """Повертає індекс найменшого n < n_best, на якому вже досягнуто >= 98.5% загального зниження
-    енергії і різниця з найкращим E_min не перевищує 3% (точка насичення / плато)."""
+    енергії і різниця з найкращим E_min не перевищує 3% (точка насичення / плато).
+
+    Якщо останній крок серії все ще знижує рекордну енергію більш ніж на max_tail_rel_drop (1%),
+    вважаємо, що крива ще не вийшла на плато, і повертаємо None.
+    """
     if len(series.runs) < 3:
         return None
     energies = [float(r.result.optimal_energy) for r in series.runs]
@@ -961,6 +966,11 @@ def find_series_n_plateau_index(
     total_gain = e_base - best_e
     if total_gain <= 1e-9 or best_idx == 0:
         return None
+    if best_idx == len(energies) - 1:
+        prev_best = min(energies[:-1])
+        tail_drop = (prev_best - best_e) / max(abs(best_e), 1e-9)
+        if tail_drop > max_tail_rel_drop:
+            return None
     for i in range(best_idx):
         achieved = (e_base - energies[i]) / total_gain
         rel_gap = (energies[i] - best_e) / max(abs(best_e), 1e-9)

@@ -46,7 +46,8 @@ def line_search(func, y, direction, window, xatol, max_line_iter):
 
 
 def method_rosenbrock(func, x0, epsilon=1e-4, f_tol=None, max_iter=200, line_search_tol=1e-3,
-                      max_line_iter=15, initial_step=0.1, window_factor=10.0, verbose=False, should_stop=None):
+                      max_line_iter=15, initial_step=0.1, window_factor=10.0, verbose=False, should_stop=None,
+                      info=None):
     """Мінімізує функцію func(x) (x — numpy-вектор, результат — число) з початкової точки x0.
 
     Параметри:
@@ -58,8 +59,13 @@ def method_rosenbrock(func, x0, epsilon=1e-4, f_tol=None, max_iter=200, line_sea
       max_line_iter    — ліміт ітерацій одного одномірного пошуку;
       initial_step     — максимальний масштаб кроку; вікно пошуку = window_factor · step.
 
+    info             — необов'язковий словник; method_rosenbrock записує в info["converged"] = True,
+                       якщо зупинка настала за критерієм точності (а не за ліміту max_iter).
+
     Повертає (x_opt, f_opt, кількість ітерацій).
     """
+    if info is not None:
+        info["converged"] = False
     if f_tol is None:
         f_tol = max(1e-12, 0.01 * float(epsilon))
     x_curr = np.array(x0, dtype=float)
@@ -68,6 +74,8 @@ def method_rosenbrock(func, x0, epsilon=1e-4, f_tol=None, max_iter=200, line_sea
     f_curr = float(func(x_curr))
 
     if n == 0:  # нема змінних — нема що оптимізувати
+        if info is not None:
+            info["converged"] = True
         return x_curr, f_curr, 0
 
     p = np.eye(n)  # рядок p[j] — j-й напрямок; спершу координатні осі
@@ -131,6 +139,8 @@ def method_rosenbrock(func, x0, epsilon=1e-4, f_tol=None, max_iter=200, line_sea
         else:
             small_f_streak = 0
         if norm_diff < epsilon or small_f_streak >= 2:
+            if info is not None:
+                info["converged"] = True
             break
 
         # Підлаштовуємо вікно пошуку під масштаб останнього зсуву

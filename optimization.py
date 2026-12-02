@@ -466,20 +466,22 @@ def _solve_subproblem(func, u, epsilon, max_iter, options):
     """
     method = options.method
     if method == "rosenbrock":
+        info = {}
         u_opt, f_opt, iterations = method_rosenbrock(
             func, u, epsilon=epsilon, max_iter=max_iter,
             line_search_tol=options.line_search_tol, verbose=options.verbose,
-            should_stop=options.should_stop,
+            should_stop=options.should_stop, info=info,
         )
-        converged = bool(np.isfinite(f_opt) and iterations < max_iter)
+        converged = bool(np.isfinite(f_opt) and info["converged"])
         return u_opt, f_opt, iterations, converged
 
     if method == "hooke_jeeves":
+        info = {}
         u_opt, f_opt, iterations = method_hooke_jeeves(
             func, u, delta_init=options.hj_delta, epsilon=epsilon, max_iter=max_iter,
-            verbose=options.verbose, should_stop=options.should_stop,
+            verbose=options.verbose, should_stop=options.should_stop, info=info,
         )
-        converged = bool(np.isfinite(f_opt) and iterations < max_iter)
+        converged = bool(np.isfinite(f_opt) and info["converged"])
         return u_opt, f_opt, iterations, converged
 
     if method == "powell":
@@ -527,13 +529,14 @@ def minimize_with_penalty(problem, x_base, free_mask, bounds_map, scales, constr
         )
         total_iterations += iterations
 
-        # Зупиняємось, коли порушення V достатньо мале (√V < 0.1% і малий r·V, або √V ≤ 0.01%)
+        # Зупиняємось, коли відносне порушення √V не перевищує constraint_tol (за замовч. 0.1%).
+        # Величина r·V не є мірою допустимості (вона росте разом із r), тому її не використовуємо.
         x_curr = transform.decode(u)
         energy, violation = problem.evaluate(x_curr)
         penalty = r * violation
         if options.verbose:
             print("Штраф r·V = " + format(penalty, ".2e") + ", V = " + format(violation, ".2e"))
-        feasible = (violation < 1e-6 and penalty < max(epsilon, 1e-3)) or violation <= 1e-8
+        feasible = violation <= options.constraint_tol ** 2
         if np.isfinite(energy) and feasible:
             converged = step_converged
             break
@@ -551,7 +554,7 @@ class OptimizerOptions:
     """Налаштування оптимізатора."""
 
     def __init__(self, epsilon=1e-4, line_search_tol=1e-3, r_0=10.0, beta=10.0, max_iter=200,
-                 max_penalty_iter=6, warm_start_drives=True, warm_start_max_iter=60,
+                 max_penalty_iter=6, constraint_tol=1e-3, warm_start_drives=True, warm_start_max_iter=60,
                  restarts=0, seed=None, start_scale=0.1, verbose=False, should_stop=None,
                  on_progress=None, method="rosenbrock", hj_delta=0.1):
         if method not in VALID_METHODS:
@@ -562,6 +565,7 @@ class OptimizerOptions:
         self.beta = beta  # множник зростання штрафу
         self.max_iter = max_iter  # максимум ітерацій на один штрафний крок
         self.max_penalty_iter = max_penalty_iter  # кількість зовнішніх штрафних ітерацій
+        self.constraint_tol = constraint_tol  # допустиме відносне порушення обмежень на рух (√V)
         self.warm_start_drives = warm_start_drives  # попередньо налаштувати приводи при нульових гармоніках
         self.warm_start_max_iter = warm_start_max_iter  # ітерацій на етапі warm start приводів
         self.restarts = restarts  # додаткові випадкові старти (0 — лише детермінований)

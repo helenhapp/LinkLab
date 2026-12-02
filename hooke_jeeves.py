@@ -14,6 +14,7 @@ def method_hooke_jeeves(
     step_factor=0.5,
     verbose=False,
     should_stop=None,
+    info=None,
 ):
     """Мінімізує функцію func(x) методом Хука-Дживса.
 
@@ -21,7 +22,11 @@ def method_hooke_jeeves(
     """
     x_curr = np.array(x0, dtype=float)
     n = len(x_curr)
+    if info is not None:
+        info["converged"] = False
     if n == 0:
+        if info is not None:
+            info["converged"] = True
         return x_curr, float(func(x_curr)), 0
 
     if delta_init is None:
@@ -105,4 +110,6 @@ def method_hooke_jeeves(
         if verbose:
             print(f"  ітерація {iteration}: f = {f_curr:.6f}, max(delta) = {float(np.max(delta)):.2e}")
 
+    if info is not None:
+        info["converged"] = bool(float(np.max(delta)) < epsilon)  # крок зменшився до точності
     return x_curr, f_curr, iteration

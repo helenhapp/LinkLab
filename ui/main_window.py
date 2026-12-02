@@ -1,7 +1,6 @@
 """Головне вікно застосунку LinkLab (верхня/нижня панелі, сайдбар, стек сторінок)."""
 
 from pathlib import Path
-from typing import Optional
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QResizeEvent, QCloseEvent
@@ -20,7 +19,7 @@ from storage.database import ManipulatorDatabase
 from ui.angle_units import ANGLE_DEG, ANGLE_RAD, normalize_angle_unit
 from ui.widgets.controls import SegmentedControl
 
-from ui.icons import ensure_default_icons, icon_size, load_icon, render_svg_pixmap
+from ui.icons import icon_size, load_icon, render_svg_pixmap
 from ui.pages.help_page import HelpPage
 from ui.pages.home_page import HomePage
 from ui.pages.manipulators_page import ManipulatorsPage
@@ -45,7 +44,6 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.db = db
         self.assets_dir = assets_dir
-        # ensure_default_icons(assets_dir)
         self._angle_unit = normalize_angle_unit(self.db.get_setting("angle_unit", ANGLE_DEG))
 
         self.setWindowTitle("LinkLab")

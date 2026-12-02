@@ -88,14 +88,6 @@ def _sample_trajectory(
         t_global = t_local + offset
         if idx > 0:
             t_split = offset
-            # nan = np.array([np.nan])
-            # t_parts.append(np.array([offset]))
-            # a1_parts.append(np.array([al1[0]]))
-            # a2_parts.append(np.array([al2[0]]))
-            # da1_parts.append(np.array([dal1[0]]))
-            # da2_parts.append(np.array([dal2[0]]))
-            # u1_parts.append(nan)
-            # u2_parts.append(nan)
 
         t_parts.append(t_global)
         a1_parts.append(al1)

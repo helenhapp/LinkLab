@@ -113,7 +113,6 @@ def render_svg_pixmap(svg_path: Path, size: int = 18, color: Optional[str] = Non
 
 def load_icon(assets_dir: Path, name: str, size: int = 18, color: Optional[str] = None) -> QIcon:
     """Повертає QIcon для SVG з assets/icons/ (або напряму з assets/)."""
-    # icons_dir = ensure_default_icons(assets_dir)
     icons_dir = assets_dir / "icons"
     path = icons_dir / name
     if not path.exists():

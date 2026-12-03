@@ -39,7 +39,11 @@ from models import (
     PassiveDriveSetup,
     TrajectoryLimits,
 )
-from optimization import OptimizerOptions
+from optimization import (
+    HARMONIC_SCALING_LABELS,
+    OptimizerOptions,
+    VALID_HARMONIC_SCALINGS,
+)
 from storage.database import ManipulatorDatabase, ManipulatorRecord, PresetRecord
 from storage.io_exchange import (
     export_angle_series_csv,
@@ -1241,6 +1245,22 @@ class ResearchPage(QWidget):
             row1.addLayout(col, 1)
         lay.addLayout(row1)
 
+        scale_col = QVBoxLayout()
+        scale_col.setSpacing(6)
+        scale_lbl = QLabel("Масштабування гармонік", content)
+        scale_lbl.setObjectName("FieldLabel")
+        scale_col.addWidget(scale_lbl)
+
+        self._harmonic_scaling_combo = CleanComboBox(self.assets_dir, content)
+        for key in VALID_HARMONIC_SCALINGS:
+            self._harmonic_scaling_combo.addItem(HARMONIC_SCALING_LABELS[key], key)
+        self._harmonic_scaling_combo.setToolTip(
+            "Зменшує крок оптимізатора для вищих гармонік (1/k або 1/k²), "
+            "вирівнюючи чутливість швидкостей і прискорень при великих n."
+        )
+        scale_col.addWidget(self._harmonic_scaling_combo)
+        lay.addLayout(scale_col)
+
         # Мультистарт
         ms_title = QLabel("Мультистарт (вихід із локальних мінімумів)", content)
         ms_title.setObjectName("TealHeader")
@@ -1388,6 +1408,8 @@ class ResearchPage(QWidget):
         # Спільні додаткові налаштування
         for w in self._advanced_section.findChildren(QLineEdit):
             w.textChanged.connect(lambda _txt: self._mark_stale("all"))
+        for w in self._advanced_section.findChildren(CleanComboBox):
+            w.currentIndexChanged.connect(lambda _idx: self._mark_stale("all"))
 
     def _mark_stale(self, scope: str) -> None:
         if self._suppress_stale:
@@ -1722,6 +1744,9 @@ class ResearchPage(QWidget):
             self._max_iter_input.set_int_value(int(cfg.get("max_iter") or 200))
             tol_v = cfg.get("tol")
             self._tol_input.set_text(_fmt_tol(float(tol_v) if tol_v is not None else None))
+            hs_key = str(cfg.get("harmonic_scaling") or "none")
+            hs_idx = self._harmonic_scaling_combo.findData(hs_key)
+            self._harmonic_scaling_combo.setCurrentIndex(hs_idx if hs_idx >= 0 else 0)
 
             restarts = cfg.get("restarts")
             self._restarts_input.set_int_value(int(restarts) if restarts is not None else 0)
@@ -2182,6 +2207,7 @@ class ResearchPage(QWidget):
             seed=seed_val,
             start_scale=scale_val,
             method=str(self._method_combo.currentData() or "rosenbrock"),
+            harmonic_scaling=str(self._harmonic_scaling_combo.currentData() or "none"),
         )
         return rec, setup, options
 
@@ -2593,6 +2619,9 @@ class ResearchPage(QWidget):
             series.method_name,
             "Warm Start" if series.warm_start else "незалежні старти (z̃ = 0)",
         ]
+        if series.options.harmonic_scaling != "none":
+            sc_short = "1/k" if series.options.harmonic_scaling == "inv_k" else "1/k²"
+            line2.append(f"масштаб {sc_short}")
         if series.options.restarts > 0:
             line2.append(f"мультистарт +{series.options.restarts}")
         line2.append(f"разом {_fmt_duration(series.total_elapsed_time)}")
@@ -2914,6 +2943,9 @@ class ResearchPage(QWidget):
             f"n = {cmp_payload.n_harmonics}",
             "Warm Start (1 → n)" if cmp_payload.warm_start else "старт із нуля (z̃ = 0)",
         ]
+        if cmp_payload.options.harmonic_scaling != "none":
+            sc_short = "1/k" if cmp_payload.options.harmonic_scaling == "inv_k" else "1/k²"
+            line2.append(f"масштаб {sc_short}")
         if cmp_payload.options.restarts > 0:
             seed_s = f", seed={cmp_payload.options.seed}" if cmp_payload.options.seed is not None else ""
             line2.append(f"мультистарт +{cmp_payload.options.restarts}{seed_s}")
@@ -3138,6 +3170,9 @@ class ResearchPage(QWidget):
             f"n = {angle_series.n_harmonics}",
             "Warm Start (1 → n)" if angle_series.warm_start else "старт із нуля (z̃ = 0)",
         ]
+        if angle_series.options.harmonic_scaling != "none":
+            sc_short = "1/k" if angle_series.options.harmonic_scaling == "inv_k" else "1/k²"
+            line2.append(f"масштаб {sc_short}")
         if angle_series.options.restarts > 0:
             line2.append(f"мультистарт +{angle_series.options.restarts}")
         line2.append(f"разом {_fmt_duration(angle_series.total_elapsed_time)}")

@@ -12,6 +12,7 @@ import numpy as np
 from dynamics import ReducedCoefficients, active_torques, drive_torques
 from kinematics import compute_poly_coeffs, compute_link_kinematics
 from models import ExperimentResult, ExperimentSetup, PassiveDriveSetup
+from optimization import HARMONIC_SCALING_LABELS, VALID_HARMONIC_SCALINGS
 from reporting import format_limit_violations
 from ui.plotting_gui import (
     find_series_n_best_index,
@@ -180,6 +181,7 @@ def build_export_dict(
             "num_points": int(setup.num_points),
             "max_iter": int(opts.max_iter),
             "tol": float(opts.epsilon),
+            "harmonic_scaling": str(getattr(opts, "harmonic_scaling", "none")),
             "restarts": int(opts.restarts),
             "seed": opts.seed,
             "start_scale": float(opts.start_scale),
@@ -275,6 +277,7 @@ def export_run_txt(filepath: Path, payload: OptimizationRunPayload, angle_unit: 
     lines.extend(
         [
             f"Кількість гармонік n: {payload.n_harmonics}",
+            f"Масштабування гармонік: {HARMONIC_SCALING_LABELS.get(payload.options.harmonic_scaling, payload.options.harmonic_scaling)}",
             f"Точок дискретизації: {setup.num_points}",
             (
                 f"Збіжність: {'так' if res.converged else 'досягнуто ліміт ітерацій'} | "
@@ -516,6 +519,11 @@ def load_import_config(filepath: Path) -> dict[str, Any]:
             "num_points": _to_int(inp.get("num_points")),
             "max_iter": _to_int(inp.get("max_iter")),
             "tol": tol_val,
+                "harmonic_scaling": (
+                str(inp.get("harmonic_scaling"))
+                if inp.get("harmonic_scaling") in VALID_HARMONIC_SCALINGS
+                else "none"
+            ),
             "restarts": _to_int(inp.get("restarts")),
             "seed": _to_int(inp.get("seed")),
             "start_scale": _to_float(inp.get("start_scale")),
@@ -594,6 +602,11 @@ def load_import_config(filepath: Path) -> dict[str, Any]:
         "num_points": _to_int(raw.get("num_points")),
         "max_iter": _to_int(raw.get("max_iter")),
         "tol": tol_val,
+            "harmonic_scaling": (
+            str(raw.get("harmonic_scaling"))
+            if raw.get("harmonic_scaling") in VALID_HARMONIC_SCALINGS
+            else "none"
+        ),
         "restarts": _to_int(raw.get("restarts")),
         "seed": _to_int(raw.get("seed")),
         "start_scale": _to_float(raw.get("start_scale")),
@@ -778,6 +791,7 @@ def export_series_n_txt(
         f"Дата формування: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
         f"Метод оптимізації: {series.method_name}",
         f"Warm Start: {ws_note}",
+        f"Масштабування гармонік: {HARMONIC_SCALING_LABELS.get(series.options.harmonic_scaling, series.options.harmonic_scaling)}",
         f"Значення n: {', '.join(str(v) for v in series.n_values)}",
         f"Загальний час розрахунку: {series.total_elapsed_time:.2f} с",
         "",
@@ -926,6 +940,7 @@ def export_methods_compare_txt(
         f"n = {cmp_payload.n_harmonics} | {ws_text}",
         f"Чисельні параметри: точок сітки = {setup.num_points}, "
         f"макс. ітерацій = {cmp_payload.options.max_iter}, tol = {cmp_payload.options.epsilon:g}, "
+        f"масштабування = {HARMONIC_SCALING_LABELS.get(cmp_payload.options.harmonic_scaling, cmp_payload.options.harmonic_scaling)}, "
         f"мультистарт = +{cmp_payload.options.restarts}",
         f"Базова енергія (до оптимізації): {base_e:.4f} Дж",
         f"Найкращий метод: {best_run.method_name} ({best_run.result.optimal_energy:.4f} Дж)",
@@ -1045,6 +1060,7 @@ def export_angle_series_txt(
         f"Метод: {angle_series.method_name} | n = {angle_series.n_harmonics} | {ws_text}",
         f"Чисельні параметри: точок сітки = {setup.num_points}, "
         f"макс. ітерацій = {angle_series.options.max_iter}, tol = {angle_series.options.epsilon:g}, "
+        f"масштабування = {HARMONIC_SCALING_LABELS.get(angle_series.options.harmonic_scaling, angle_series.options.harmonic_scaling)}, "
         f"мультистарт = +{angle_series.options.restarts}",
         f"Загальний час виконання: {angle_series.total_elapsed_time:.2f} с",
         "",

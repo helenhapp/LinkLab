@@ -42,6 +42,13 @@ from hooke_jeeves import method_hooke_jeeves
 from rosenbrock import OptimizationCancelled, method_rosenbrock
 
 VALID_METHODS = ("rosenbrock", "hooke_jeeves", "powell")
+VALID_HARMONIC_SCALINGS = ("none", "inv_k", "inv_k2")
+HARMONIC_SCALING_POWERS = {"none": 0.0, "inv_k": 1.0, "inv_k2": 2.0}
+HARMONIC_SCALING_LABELS = {
+    "none": "Вимкнено (1)",
+    "inv_k": "Помірне (1/k)",
+    "inv_k2": "Прискорення (1/k²)",
+}
 
 NO_DRIVES = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]  # [c1, θ1, k1, c2, θ2, k2] для вимкнених приводів
 
@@ -217,9 +224,17 @@ def build_bounds_map(num_phases, n_harmonics, drive_1_setup, drive_2_setup):
     return bounds_map
 
 
-def build_scales(vector_len, bounds_map):
-    """Масштаби змінних: 1 для гармонік (вони в радіанах) і ширина діапазону hi − lo для приводів."""
+def build_scales(vector_len, bounds_map, num_phases=0, n_harmonics=0, harmonic_scaling="none"):
+    """Масштаби змінних: 1 / k^p для гармонік (залежно від harmonic_scaling) і hi − lo для приводів."""
     scales = np.ones(vector_len)
+    power = HARMONIC_SCALING_POWERS.get(harmonic_scaling, 0.0)
+    if power > 0.0 and num_phases > 0 and n_harmonics > 0:
+        k_vals = np.arange(1, n_harmonics + 1, dtype=float)
+        phase_scale = np.tile(1.0 / (k_vals ** power), 4)  # [a_1, b_1, a_2, b_2]
+        phase_size = 4 * n_harmonics
+        for p_i in range(num_phases):
+            start = p_i * phase_size
+            scales[start:start + phase_size] = phase_scale
     for idx, lo, hi in bounds_map:
         if hi > lo:
             scales[idx] = hi - lo
@@ -556,9 +571,14 @@ class OptimizerOptions:
     def __init__(self, epsilon=1e-4, line_search_tol=1e-3, r_0=10.0, beta=10.0, max_iter=200,
                  max_penalty_iter=6, constraint_tol=1e-3, warm_start_drives=True, warm_start_max_iter=60,
                  restarts=0, seed=None, start_scale=0.1, verbose=False, should_stop=None,
-                 on_progress=None, method="rosenbrock", hj_delta=0.1):
+                 on_progress=None, method="rosenbrock", hj_delta=0.1, harmonic_scaling="none"):
         if method not in VALID_METHODS:
             raise ValueError(f"Невідомий метод оптимізації: {method!r}. Доступні: {VALID_METHODS}.")
+        if harmonic_scaling not in VALID_HARMONIC_SCALINGS:
+            raise ValueError(
+                f"Невідомий режим масштабування гармонік: {harmonic_scaling!r}. "
+                f"Доступні: {VALID_HARMONIC_SCALINGS}."
+            )
         self.epsilon = epsilon  # точність у масштабованих координатах
         self.line_search_tol = line_search_tol  # точність одномірного пошуку (Розенброк)
         self.r_0 = r_0  # початковий коефіцієнт штрафу
@@ -576,6 +596,7 @@ class OptimizerOptions:
         self.on_progress = on_progress
         self.method = method  # "rosenbrock", "hooke_jeeves" або "powell"
         self.hj_delta = hj_delta  # початковий крок Хука-Дживса в масштабованих координатах
+        self.harmonic_scaling = harmonic_scaling  # "none" (1), "inv_k" (1/k) або "inv_k2" (1/k²)
 
 
 def build_baseline_result(setup):
@@ -785,7 +806,13 @@ def optimize_operation(setup, n_harmonics=1, initial_guess=None, options=None,
 
     x_start = pack_params(start_harmonics, start_drive_1, start_drive_2)
     bounds_map = build_bounds_map(num_phases, n_harmonics, setup.drive_1, setup.drive_2)
-    scales = build_scales(len(x_start), bounds_map)
+    scales = build_scales(
+        len(x_start),
+        bounds_map,
+        num_phases=num_phases,
+        n_harmonics=n_harmonics,
+        harmonic_scaling=options.harmonic_scaling,
+    )
     free_mask = build_free_mask(num_phases, n_harmonics, setup.drive_1, setup.drive_2,
                                 include_harmonics=True)
     warm_mask = build_free_mask(num_phases, n_harmonics, setup.drive_1, setup.drive_2,

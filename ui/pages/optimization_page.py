@@ -44,7 +44,13 @@ from models import (
     TrajectoryLimits,
 )
 from dynamics import compute_diagnostics, compute_potential_energy_bounds
-from optimization import OptimizerOptions, build_baseline_result, evaluate_fixed_operation
+from optimization import (
+    HARMONIC_SCALING_LABELS,
+    OptimizerOptions,
+    VALID_HARMONIC_SCALINGS,
+    build_baseline_result,
+    evaluate_fixed_operation,
+)
 from reporting import format_limit_violations
 from storage.database import ManipulatorDatabase, ManipulatorRecord, PresetRecord
 
@@ -482,7 +488,7 @@ class OptimizationPage(QWidget):
         self._method_combo.addItem("Метод Пауелла", "powell")
         h_layout.addWidget(self._method_combo, 1)
 
-        self._eval_hdr_lbl = QLabel("Прямий розрахунок (без оптимізації)", header)
+        self._eval_hdr_lbl = QLabel("Розрахунок (без оптимізації)", header)
         self._eval_hdr_lbl.setStyleSheet(
             f"font-size: 14px; font-weight: 600; color: {TEAL['links']}; background: transparent;"
         )
@@ -522,7 +528,7 @@ class OptimizationPage(QWidget):
         self._calc_mode_seg = SegmentedControl(
             [
                 ("optimize", "Оптимізація"),
-                ("evaluate", "Прямий розрахунок"),
+                ("evaluate", "Розрахунок"),
             ],
             parent=body,
         )
@@ -684,6 +690,7 @@ class OptimizationPage(QWidget):
             self._num_points_input.set_int_value(200)
             self._max_iter_input.set_int_value(200)
             self._tol_input.set_text("1e-4")
+            self._harmonic_scaling_combo.setCurrentIndex(0)
             self._restarts_input.set_int_value(0)
             self._seed_input.set_int_value(None)
             self._start_scale_input.set_value(0.1)
@@ -783,6 +790,7 @@ class OptimizationPage(QWidget):
             "num_points": self._num_points_input.int_value() or 200,
             "max_iter": self._max_iter_input.int_value() or 200,
             "tol": self._tol_input.value() or 1e-4,
+            "harmonic_scaling": str(self._harmonic_scaling_combo.currentData() or "none"),
             "restarts": self._restarts_input.int_value() or 0,
             "seed": self._seed_input.int_value(),
             "start_scale": self._start_scale_input.value() or 0.1,
@@ -1327,6 +1335,22 @@ class OptimizationPage(QWidget):
             col.addWidget(widget)
             row1.addLayout(col, 1)
         lay.addLayout(row1)
+
+        scale_col = QVBoxLayout()
+        scale_col.setSpacing(6)
+        scale_lbl = QLabel("Масштабування гармонік", content)
+        scale_lbl.setObjectName("FieldLabel")
+        scale_col.addWidget(scale_lbl)
+
+        self._harmonic_scaling_combo = CleanComboBox(self.assets_dir, content)
+        for key in VALID_HARMONIC_SCALINGS:
+            self._harmonic_scaling_combo.addItem(HARMONIC_SCALING_LABELS[key], key)
+        self._harmonic_scaling_combo.setToolTip(
+            "Зменшує крок оптимізатора для вищих гармонік (1/k або 1/k²), "
+            "вирівнюючи чутливість швидкостей і прискорень при великих n."
+        )
+        scale_col.addWidget(self._harmonic_scaling_combo)
+        lay.addLayout(scale_col)
 
         # Мультистарт
         ms_title = QLabel("Мультистарт (вихід із локальних мінімумів)", content)
@@ -1908,6 +1932,7 @@ class OptimizationPage(QWidget):
 
         self._max_iter_input.setEnabled(not eval_only)
         self._tol_input.setEnabled(not eval_only)
+        self._harmonic_scaling_combo.setEnabled(not eval_only)
         self._restarts_input.setEnabled(not eval_only)
         if eval_only:
             self._max_iter_input.set_invalid(False)
@@ -2309,6 +2334,7 @@ class OptimizationPage(QWidget):
             seed=seed_val,
             start_scale=scale_val,
             method=str(self._method_combo.currentData() or "rosenbrock"),
+            harmonic_scaling=str(self._harmonic_scaling_combo.currentData() or "none"),
         )
         return rec, setup, n_harmonics, options, manual_harmonics
 
@@ -2394,7 +2420,7 @@ class OptimizationPage(QWidget):
                 setup=setup,
                 n_harmonics=n_harmonics,
                 options=options,
-                method_name="Прямий розрахунок (без оптимізації)",
+                method_name="Розрахунок (без оптимізації)",
                 baseline=baseline,
                 result=result,
                 diag_before=diag_before,
@@ -2605,7 +2631,7 @@ class OptimizationPage(QWidget):
         phases = setup.get_phases()
 
         is_eval_only = (
-            res.iterations == 0 and payload.method_name.startswith("Прямий розрахунок")
+            res.iterations == 0 and payload.method_name.startswith("Розрахунок")
         )
         title = QLabel("Результати розрахунку" if is_eval_only else "Результати оптимізації", host)
         title.setObjectName("PageTitle")
@@ -2685,6 +2711,9 @@ class OptimizationPage(QWidget):
         ]
         if payload.warm_start:
             line1_parts.append("Warm\u00a0Start")
+        if not is_eval_only and payload.options.harmonic_scaling != "none":
+            sc_short = "1/k" if payload.options.harmonic_scaling == "inv_k" else "1/k²"
+            line1_parts.append(f"масштаб\u00a0{sc_short}")
         if setup.get_g() == 0:
             line1_parts.append("горизонтальна\u00a0(g\u00a0=\u00a00)")
         if res.starts > 1:
@@ -3595,6 +3624,9 @@ class OptimizationPage(QWidget):
             self._max_iter_input.set_int_value(cfg.get("max_iter") or 200)
             tol_v = cfg.get("tol")
             self._tol_input.set_text(_fmt_tol(tol_v))
+            hs_key = str(cfg.get("harmonic_scaling") or "none")
+            hs_idx = self._harmonic_scaling_combo.findData(hs_key)
+            self._harmonic_scaling_combo.setCurrentIndex(hs_idx if hs_idx >= 0 else 0)
             
             restarts = cfg.get("restarts")
             self._restarts_input.set_int_value(restarts if restarts is not None else 0)
@@ -3803,6 +3835,7 @@ class OptimizationPage(QWidget):
             "num_points": setup.num_points,
             "max_iter": payload.options.max_iter,
             "tol": payload.options.epsilon,
+            "harmonic_scaling": payload.options.harmonic_scaling,
             "restarts": payload.options.restarts,
             "seed": payload.options.seed,
             "start_scale": payload.options.start_scale,

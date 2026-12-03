@@ -1,11 +1,12 @@
 """Сторінка "Дослідження": серія за n та порівняння методів оптимізації."""
 
+import json
 import math
 import re
 from pathlib import Path
 from typing import Any, Callable, Optional, Union
 
-from PySide6.QtCore import QPoint, QRectF, QSize, Qt, QThread, QTimer, Signal
+from PySide6.QtCore import QPoint, QRectF, QSettings, QSize, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QPainterPath
 from PySide6.QtWidgets import (
     QDialog,
@@ -715,36 +716,38 @@ class ResearchPage(QWidget):
         grid.setHorizontalSpacing(14)
         grid.setVerticalSpacing(9)
 
-        def make_kv(caption: str) -> tuple[QVBoxLayout, QLabel]:
-            box = QVBoxLayout()
+        def make_kv(caption: str) -> tuple[QWidget, QLabel]:
+            wrap = QWidget(self._base_filled_wrap)
+            wrap.setStyleSheet("background: transparent; border: none;")
+            box = QVBoxLayout(wrap)
             box.setContentsMargins(0, 0, 0, 0)
             box.setSpacing(2)
-            k_lbl = QLabel(caption, self._base_filled_wrap)
+            k_lbl = QLabel(caption, wrap)
             k_lbl.setStyleSheet(
                 "font-size: 11.5px; font-weight: 500; color: #6B6E78; background: transparent; border: none;"
             )
-            v_lbl = QLabel("—", self._base_filled_wrap)
+            v_lbl = QLabel("—", wrap)
             v_lbl.setStyleSheet(
                 "font-size: 13px; font-weight: 600; color: #1E1F24; background: transparent; border: none;"
             )
             v_lbl.setWordWrap(True)
             box.addWidget(k_lbl)
             box.addWidget(v_lbl)
-            return box, v_lbl
+            return wrap, v_lbl
 
         c_mode, self._sum_mode_val = make_kv("Тип руху")
         c_plane, self._sum_plane_val = make_kv("Площина руху")
-        c_a1, self._sum_a1_val = make_kv("Кути α₁")
-        c_a2, self._sum_a2_val = make_kv("Кути α₂")
+        self._sum_a1_box, self._sum_a1_val = make_kv("Кути α₁")
+        self._sum_a2_box, self._sum_a2_val = make_kv("Кути α₂")
         c_time, self._sum_time_val = make_kv("Час і вантаж")
         c_drives, self._sum_drives_val = make_kv("Пасивні приводи")
 
-        grid.addLayout(c_mode, 0, 0)
-        grid.addLayout(c_plane, 0, 1)
-        grid.addLayout(c_a1, 1, 0)
-        grid.addLayout(c_a2, 1, 1)
-        grid.addLayout(c_time, 2, 0)
-        grid.addLayout(c_drives, 2, 1)
+        grid.addWidget(c_mode, 0, 0)
+        grid.addWidget(c_plane, 0, 1)
+        grid.addWidget(self._sum_a1_box, 1, 0)
+        grid.addWidget(self._sum_a2_box, 1, 1)
+        grid.addWidget(c_time, 2, 0)
+        grid.addWidget(c_drives, 2, 1)
         grid.setColumnStretch(0, 1)
         grid.setColumnStretch(1, 1)
         bf_lay.addLayout(grid)
@@ -1004,20 +1007,67 @@ class ResearchPage(QWidget):
         sec.addWidget(self._angle_compare_drives_chk)
         return wrap
 
-    def _populate_default_angle_sets(self) -> None:
-        self._angle_sets_data = [
-            AngleSetSpec(
-                label=label,
-                angles=BoundaryAngles(
-                    alpha_1_start=math.radians(a1_s),
-                    alpha_1_end=math.radians(a1_e),
-                    alpha_2_start=math.radians(a2_s),
-                    alpha_2_end=math.radians(a2_e),
-                ),
-            )
-            for label, a1_s, a1_e, a2_s, a2_e in _DEFAULT_ANGLE_SETS_DEG
+    def _save_angle_sets(self) -> None:
+        payload = [
+            {
+                "label": spec.label,
+                "alpha_1_start": spec.angles.alpha_1_start,
+                "alpha_1_end": spec.angles.alpha_1_end,
+                "alpha_2_start": spec.angles.alpha_2_start,
+                "alpha_2_end": spec.angles.alpha_2_end,
+            }
+            for spec in self._angle_sets_data
         ]
-        self._refresh_angle_sets_table(select_row=0)
+        settings = QSettings("LinkLab", "LinkLab")
+        settings.setValue("research/angle_sets_json", json.dumps(payload, ensure_ascii=False))
+        settings.sync()
+
+    def _load_saved_angle_sets(self) -> Optional[list[AngleSetSpec]]:
+        settings = QSettings("LinkLab", "LinkLab")
+        raw = settings.value("research/angle_sets_json", None)
+        if not isinstance(raw, str):
+            return None
+        try:
+            items = json.loads(raw)
+            if not isinstance(items, list):
+                return None
+            loaded: list[AngleSetSpec] = []
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                loaded.append(
+                    AngleSetSpec(
+                        label=str(item.get("label", "")).strip() or f"Набір {len(loaded) + 1}",
+                        angles=BoundaryAngles(
+                            alpha_1_start=float(item["alpha_1_start"]),
+                            alpha_1_end=float(item["alpha_1_end"]),
+                            alpha_2_start=float(item["alpha_2_start"]),
+                            alpha_2_end=float(item["alpha_2_end"]),
+                        ),
+                    )
+                )
+            return loaded
+        except (ValueError, KeyError, TypeError):
+            return None
+
+    def _populate_default_angle_sets(self) -> None:
+        saved = self._load_saved_angle_sets()
+        if saved is not None:
+            self._angle_sets_data = saved
+        else:
+            self._angle_sets_data = [
+                AngleSetSpec(
+                    label=label,
+                    angles=BoundaryAngles(
+                        alpha_1_start=math.radians(a1_s),
+                        alpha_1_end=math.radians(a1_e),
+                        alpha_2_start=math.radians(a2_s),
+                        alpha_2_end=math.radians(a2_e),
+                    ),
+                )
+                for label, a1_s, a1_e, a2_s, a2_e in _DEFAULT_ANGLE_SETS_DEG
+            ]
+        self._refresh_angle_sets_table(select_row=0 if self._angle_sets_data else None)
 
     def _refresh_angle_sets_table(self, select_row: Optional[int] = None) -> None:
         tbl = self._angle_sets_table
@@ -1081,6 +1131,7 @@ class ResearchPage(QWidget):
         if not spec.label:
             spec = AngleSetSpec(label=default_name, angles=spec.angles)
         self._angle_sets_data.append(spec)
+        self._save_angle_sets()
         self._clear_validation()
         self._refresh_angle_sets_table(select_row=len(self._angle_sets_data) - 1)
         self._mark_stale("angle_sets")
@@ -1108,6 +1159,7 @@ class ResearchPage(QWidget):
         if not spec.label:
             spec = AngleSetSpec(label=cur.label, angles=spec.angles)
         self._angle_sets_data[row] = spec
+        self._save_angle_sets()
         self._clear_validation()
         self._refresh_angle_sets_table(select_row=row)
         self._mark_stale("angle_sets")
@@ -1133,6 +1185,7 @@ class ResearchPage(QWidget):
             return
 
         del self._angle_sets_data[row]
+        self._save_angle_sets()
         self._refresh_angle_sets_table(select_row=min(row, len(self._angle_sets_data) - 1))
         self._mark_stale("angle_sets")
 
@@ -1357,6 +1410,8 @@ class ResearchPage(QWidget):
         self._series_n_wrap.setVisible(is_series)
         self._compare_methods_wrap.setVisible(is_compare)
         self._angle_sets_wrap.setVisible(is_angles)
+        self._sum_a1_box.setVisible(not is_angles)
+        self._sum_a2_box.setVisible(not is_angles)
         self._clear_validation()
 
     def _build_right_panel(self) -> QFrame:

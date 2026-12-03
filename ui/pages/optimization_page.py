@@ -43,7 +43,7 @@ from models import (
     PhaseHarmonics,
     TrajectoryLimits,
 )
-from dynamics import compute_diagnostics
+from dynamics import compute_diagnostics, compute_potential_energy_bounds
 from optimization import OptimizerOptions, build_baseline_result, evaluate_fixed_operation
 from reporting import format_limit_violations
 from storage.database import ManipulatorDatabase, ManipulatorRecord, PresetRecord
@@ -2730,6 +2730,28 @@ class OptimizationPage(QWidget):
                 host,
             )
         )
+
+        if setup.get_g() > 0.0:
+            dv_total, dv_phases = compute_potential_energy_bounds(
+                setup.manipulator, setup.get_phases(), g=setup.get_g()
+            )
+            dv_parts = [f"Межа без приводів |ΔV| = {_fmt_num(dv_total, 2)} Дж"]
+            if len(dv_phases) > 1:
+                dv_parts[0] += (
+                    f" (фаза 1: {_fmt_num(dv_phases[0], 2)} · "
+                    f"фаза 2: {_fmt_num(dv_phases[1], 2)} Дж)"
+                )
+            if dv_total > 1e-6:
+                e_sym = "E" if is_eval_only else "E*"
+                dv_parts.append(f"{e_sym} / |ΔV| = {res.optimal_energy / dv_total:.2f}")
+            dv_lbl = QLabel(" · ".join(dv_parts), host)
+            dv_lbl.setObjectName("SubText")
+            dv_lbl.setWordWrap(True)
+            dv_lbl.setToolTip(
+                "Теоретична нижня межа витрат енергії без пасивних приводів і тертя "
+                "(сума |ΔV| за активними фазами)."
+            )
+            lay.addWidget(dv_lbl)
 
         if payload.active_only_result is not None:
             act = payload.active_only_result

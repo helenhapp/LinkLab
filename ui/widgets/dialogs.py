@@ -121,7 +121,7 @@ class ProgressDialog(QWidget):
         self.status_label.setStyleSheet(f"font-size: 13px; font-weight: 500; color: {TEAL['links']};")
         self.status_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.status_label.setWordWrap(True)
-        self.status_label.hide()
+        self.status_label.setFixedSize(374, 42)
         card_layout.addWidget(self.status_label)
 
         sub = QLabel("Зупинений запуск не збережеться.", self.card)
@@ -152,7 +152,6 @@ class ProgressDialog(QWidget):
         self._start_time = time.monotonic()
         self.timer_label.setText("00:00")
         self.status_label.clear()
-        self.status_label.hide()
         self.stop_btn.setEnabled(True)
         self.stop_btn.setText("Зупинити")
         parent = self.parentWidget()
@@ -165,7 +164,6 @@ class ProgressDialog(QWidget):
 
     def set_status(self, text: str) -> None:
         self.status_label.setText(text)
-        self.status_label.setVisible(bool(text))
 
     def finish(self) -> None:
         self.spinner.stop()

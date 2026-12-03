@@ -37,9 +37,24 @@ from ui.angle_units import (
 FORMAT_VERSION = "linklab_run_v1"
 
 _CLI_ANGLE_PRESETS: dict[str, dict[str, float]] = {
-    "set1": {"alpha_1_start": -45.0, "alpha_1_end": 45.0, "alpha_2_start": 0.0, "alpha_2_end": 100.0},
-    "set2": {"alpha_1_start": -45.0, "alpha_1_end": 45.0, "alpha_2_start": -90.0, "alpha_2_end": 0.0},
-    "set3": {"alpha_1_start": 0.0, "alpha_1_end": 90.0, "alpha_2_start": -45.0, "alpha_2_end": 45.0},
+    "set1": {
+        "alpha_1_start": -45.0,
+        "alpha_1_end": 45.0,
+        "alpha_2_start": 0.0,
+        "alpha_2_end": 100.0,
+    },
+    "set2": {
+        "alpha_1_start": -45.0,
+        "alpha_1_end": 45.0,
+        "alpha_2_start": -90.0,
+        "alpha_2_end": 0.0,
+    },
+    "set3": {
+        "alpha_1_start": 0.0,
+        "alpha_1_end": 90.0,
+        "alpha_2_start": -45.0,
+        "alpha_2_end": 45.0,
+    },
 }
 
 
@@ -98,7 +113,9 @@ def build_export_dict(
     phases = setup.get_phases()
 
     reduction_pct = (
-        round((res.optimal_energy - base.optimal_energy) / base.optimal_energy * 100.0, 2)
+        round(
+            (res.optimal_energy - base.optimal_energy) / base.optimal_energy * 100.0, 2
+        )
         if base.optimal_energy > 1e-12
         else 0.0
     )
@@ -116,12 +133,22 @@ def build_export_dict(
             }
         )
         c1 = compute_poly_coeffs(
-            phase.angles.alpha_1_start, phase.angles.alpha_1_end, phase.duration, harm.a_1, harm.b_1
+            phase.angles.alpha_1_start,
+            phase.angles.alpha_1_end,
+            phase.duration,
+            harm.a_1,
+            harm.b_1,
         )
         c2 = compute_poly_coeffs(
-            phase.angles.alpha_2_start, phase.angles.alpha_2_end, phase.duration, harm.a_2, harm.b_2
+            phase.angles.alpha_2_start,
+            phase.angles.alpha_2_end,
+            phase.duration,
+            harm.a_2,
+            harm.b_2,
         )
-        poly_out.append({"phase": idx, "d_1": [float(v) for v in c1], "d_2": [float(v) for v in c2]})
+        poly_out.append(
+            {"phase": idx, "d_1": [float(v) for v in c1], "d_2": [float(v) for v in c2]}
+        )
 
     active_only_dict: Optional[dict[str, Any]] = None
     if payload.active_only_result is not None:
@@ -201,14 +228,24 @@ def build_export_dict(
             "starts": int(res.starts),
             "best_start": int(res.best_start),
             "start_energies": [float(e) for e in res.start_energies],
-            "limit_violations": format_limit_violations(setup.limits, payload.diag_after),
+            "limit_violations": format_limit_violations(
+                setup.limits, payload.diag_after
+            ),
             "drive_1": (
-                {"c": float(res.drive_1.c), "theta": float(res.drive_1.theta), "k": float(res.drive_1.k)}
+                {
+                    "c": float(res.drive_1.c),
+                    "theta": float(res.drive_1.theta),
+                    "k": float(res.drive_1.k),
+                }
                 if setup.drive_1 is not None and res.drive_1 is not None
                 else None
             ),
             "drive_2": (
-                {"c": float(res.drive_2.c), "theta": float(res.drive_2.theta), "k": float(res.drive_2.k)}
+                {
+                    "c": float(res.drive_2.c),
+                    "theta": float(res.drive_2.theta),
+                    "k": float(res.drive_2.k),
+                }
                 if setup.drive_2 is not None and res.drive_2 is not None
                 else None
             ),
@@ -226,7 +263,9 @@ def export_run_json(
 ) -> None:
     """Зберігає повний знімок запуску у JSON-файл."""
     data = build_export_dict(payload, kinogram_step=kinogram_step)
-    filepath.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    filepath.write_text(
+        json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8"
+    )
 
 
 def _fmt_pct(before: float, after: float) -> str:
@@ -235,7 +274,9 @@ def _fmt_pct(before: float, after: float) -> str:
     return f"{(after - before) / before * 100.0:+.1f}%"
 
 
-def export_run_txt(filepath: Path, payload: OptimizationRunPayload, angle_unit: str = ANGLE_DEG) -> None:
+def export_run_txt(
+    filepath: Path, payload: OptimizationRunPayload, angle_unit: str = ANGLE_DEG
+) -> None:
     """Формує читабельний текстовий звіт українською мовою."""
     rec = payload.manipulator_record
     setup = payload.setup
@@ -247,7 +288,11 @@ def export_run_txt(filepath: Path, payload: OptimizationRunPayload, angle_unit: 
     unit = normalize_angle_unit(angle_unit)
     a_sym = angle_symbol(unit)
 
-    mode_names = {"cycle": "Повний цикл", "phase1": "Лише фаза 1", "phase2": "Лише фаза 2"}
+    mode_names = {
+        "cycle": "Повний цикл",
+        "phase1": "Лише фаза 1",
+        "phase2": "Лише фаза 2",
+    }
     lines: list[str] = [
         "LinkLab — Звіт про оптимізацію траєкторії маніпулятора",
         "=" * 64,
@@ -271,7 +316,9 @@ def export_run_txt(filepath: Path, payload: OptimizationRunPayload, angle_unit: 
         f"alpha_2: {format_angle_value(ang.alpha_2_start, unit)} {a_sym} -> {format_angle_value(ang.alpha_2_end, unit)} {a_sym}",
     ]
     if setup.mode in ("cycle", "phase1"):
-        lines.append(f"Тривалість фази 1 (T1): {op.T_1:g} с, маса вантажу m: {op.payload_mass:g} кг")
+        lines.append(
+            f"Тривалість фази 1 (T1): {op.T_1:g} с, маса вантажу m: {op.payload_mass:g} кг"
+        )
     if setup.mode in ("cycle", "phase2"):
         lines.append(f"Тривалість фази 2 (T2): {op.T_2:g} с")
     lines.extend(
@@ -304,8 +351,12 @@ def export_run_txt(filepath: Path, payload: OptimizationRunPayload, angle_unit: 
         ]
     )
     if len(phases) > 1:
-        for idx, (e_b, e_a) in enumerate(zip(base.phase_energies, res.phase_energies), start=1):
-            lines.append(f"  Фаза {idx}: {e_b:.4f} -> {e_a:.4f} Дж ({_fmt_pct(e_b, e_a)})")
+        for idx, (e_b, e_a) in enumerate(
+            zip(base.phase_energies, res.phase_energies), start=1
+        ):
+            lines.append(
+                f"  Фаза {idx}: {e_b:.4f} -> {e_a:.4f} Дж ({_fmt_pct(e_b, e_a)})"
+            )
 
     if payload.active_only_result is not None:
         act = payload.active_only_result
@@ -329,7 +380,10 @@ def export_run_txt(filepath: Path, payload: OptimizationRunPayload, angle_unit: 
     if setup.drive_1 is None and setup.drive_2 is None:
         lines.append("Пасивні приводи не використовувалися.")
     else:
-        for j_num, d_setup, d_res in ((1, setup.drive_1, res.drive_1), (2, setup.drive_2, res.drive_2)):
+        for j_num, d_setup, d_res in (
+            (1, setup.drive_1, res.drive_1),
+            (2, setup.drive_2, res.drive_2),
+        ):
             if d_setup is None or d_res is None:
                 lines.append(f"Шарнір O{j_num}: вимкнено")
                 continue
@@ -345,7 +399,9 @@ def export_run_txt(filepath: Path, payload: OptimizationRunPayload, angle_unit: 
     lines.extend(["", "5. ОПТИМІЗОВАНИЙ ВЕКТОР z (ГАРМОНІКИ)", "-" * 64])
     for p_idx, harm in enumerate(res.harmonics, start=1):
         lines.append(f"Фаза {p_idx}:")
-        lines.append(f"  {'k':>2} | {'a_k (л.1)':>11} {'b_k (л.1)':>11} | {'a_k (л.2)':>11} {'b_k (л.2)':>11}")
+        lines.append(
+            f"  {'k':>2} | {'a_k (л.1)':>11} {'b_k (л.1)':>11} | {'a_k (л.2)':>11} {'b_k (л.2)':>11}"
+        )
         for k_i in range(harm.n):
             lines.append(
                 f"  {k_i + 1:>2} | {harm.a_1[k_i]:>11.5f} {harm.b_1[k_i]:>11.5f} | "
@@ -355,10 +411,18 @@ def export_run_txt(filepath: Path, payload: OptimizationRunPayload, angle_unit: 
     lines.extend(["", "6. КОЕФІЦІЄНТИ КУБІЧНИХ ПОЛІНОМІВ (d_j при t^j)", "-" * 64])
     for p_idx, (phase, harm) in enumerate(zip(phases, res.harmonics), start=1):
         c1 = compute_poly_coeffs(
-            phase.angles.alpha_1_start, phase.angles.alpha_1_end, phase.duration, harm.a_1, harm.b_1
+            phase.angles.alpha_1_start,
+            phase.angles.alpha_1_end,
+            phase.duration,
+            harm.a_1,
+            harm.b_1,
         )
         c2 = compute_poly_coeffs(
-            phase.angles.alpha_2_start, phase.angles.alpha_2_end, phase.duration, harm.a_2, harm.b_2
+            phase.angles.alpha_2_start,
+            phase.angles.alpha_2_end,
+            phase.duration,
+            harm.a_2,
+            harm.b_2,
         )
         lines.append(f"Фаза {p_idx}:")
         lines.append(f"  {'j':>2} | {'d_1j':>12} | {'d_2j':>12}")
@@ -519,7 +583,7 @@ def load_import_config(filepath: Path) -> dict[str, Any]:
             "num_points": _to_int(inp.get("num_points")),
             "max_iter": _to_int(inp.get("max_iter")),
             "tol": tol_val,
-                "harmonic_scaling": (
+            "harmonic_scaling": (
                 str(inp.get("harmonic_scaling"))
                 if inp.get("harmonic_scaling") in VALID_HARMONIC_SCALINGS
                 else "none"
@@ -543,7 +607,9 @@ def load_import_config(filepath: Path) -> dict[str, Any]:
     if isinstance(raw_manip, str):
         manip_name = raw_manip.strip() or None
     elif isinstance(raw_manip, dict):
-        manip_name = str(raw_manip.get("name") or raw_manip.get("base") or "").strip() or None
+        manip_name = (
+            str(raw_manip.get("name") or raw_manip.get("base") or "").strip() or None
+        )
         custom_keys = set(raw_manip.keys()) - {"name", "base"}
         if custom_keys:
             warnings.append(
@@ -571,7 +637,9 @@ def load_import_config(filepath: Path) -> dict[str, Any]:
     if n_val is None and isinstance(raw_n_vals, list) and raw_n_vals:
         n_val = _to_int(raw_n_vals[0])
         if len(raw_n_vals) > 1:
-            warnings.append(f"Конфіг містить серію n_values — підставлено перше значення (n = {n_val}).")
+            warnings.append(
+                f"Конфіг містить серію n_values — підставлено перше значення (n = {n_val})."
+            )
 
     mode = str(raw.get("mode", "cycle"))
     if mode not in ("cycle", "phase1", "phase2"):
@@ -602,7 +670,7 @@ def load_import_config(filepath: Path) -> dict[str, Any]:
         "num_points": _to_int(raw.get("num_points")),
         "max_iter": _to_int(raw.get("max_iter")),
         "tol": tol_val,
-            "harmonic_scaling": (
+        "harmonic_scaling": (
             str(raw.get("harmonic_scaling"))
             if raw.get("harmonic_scaling") in VALID_HARMONIC_SCALINGS
             else "none"
@@ -643,10 +711,20 @@ def _sample_phase_arrays(
         ang = phase.angles
 
         al1, dal1, ddal1 = compute_link_kinematics(
-            t_local, ang.alpha_1_start, ang.alpha_1_end, phase.duration, harm.a_1, harm.b_1
+            t_local,
+            ang.alpha_1_start,
+            ang.alpha_1_end,
+            phase.duration,
+            harm.a_1,
+            harm.b_1,
         )
         al2, dal2, ddal2 = compute_link_kinematics(
-            t_local, ang.alpha_2_start, ang.alpha_2_end, phase.duration, harm.a_2, harm.b_2
+            t_local,
+            ang.alpha_2_start,
+            ang.alpha_2_end,
+            phase.duration,
+            harm.a_2,
+            harm.b_2,
         )
 
         coef = ReducedCoefficients(setup.manipulator, phase.payload_mass, g)
@@ -683,7 +761,9 @@ def export_trajectory_csv(
 
     setup = payload.setup
     before_phases = _sample_phase_arrays(setup, payload.baseline, use_drives=False)
-    after_phases = _sample_phase_arrays(setup, payload.result, use_drives=setup.has_drives())
+    after_phases = _sample_phase_arrays(
+        setup, payload.result, use_drives=setup.has_drives()
+    )
 
     no_drives_phases: list[dict[str, np.ndarray]] | None = None
     if payload.active_only_result is not None:
@@ -728,8 +808,14 @@ def export_trajectory_csv(
         writer = csv.writer(f)
         writer.writerow(headers)
 
-        for phase_idx, (bef, aft) in enumerate(zip(before_phases, after_phases), start=1):
-            nd = no_drives_phases[phase_idx - 1] if no_drives_phases is not None else None
+        for phase_idx, (bef, aft) in enumerate(
+            zip(before_phases, after_phases), start=1
+        ):
+            nd = (
+                no_drives_phases[phase_idx - 1]
+                if no_drives_phases is not None
+                else None
+            )
             n_pts = len(aft["t_s"])
             for i in range(n_pts):
                 row = [
@@ -775,8 +861,12 @@ def export_series_n_txt(
     ang = op.angles
     unit = normalize_angle_unit(angle_unit)
     a_sym = angle_symbol(unit)
-    
-    mode_names = {"cycle": "Повний цикл", "phase1": "Лише фаза 1", "phase2": "Лише фаза 2"}
+
+    mode_names = {
+        "cycle": "Повний цикл",
+        "phase1": "Лише фаза 1",
+        "phase2": "Лише фаза 2",
+    }
     has_nd = any(r.active_only_result is not None for r in series.runs)
     eff_iters, eff_evals, eff_times = series_n_effective_costs(series)
     ws_note = (
@@ -810,9 +900,13 @@ def export_series_n_txt(
     ev_h = "Обчисл. Σ" if series.warm_start else "Обчисл."
     tm_h = "Час Σ, с" if series.warm_start else "Час, с"
     if has_nd:
-        lines.append(f"{'n':>3} | {'E*, Дж':>10} | {'Без прив.':>10} | {'Зміна':>8} | {it_h:>7} | {ev_h:>9} | {tm_h:>8}")
+        lines.append(
+            f"{'n':>3} | {'E*, Дж':>10} | {'Без прив.':>10} | {'Зміна':>8} | {it_h:>7} | {ev_h:>9} | {tm_h:>8}"
+        )
     else:
-        lines.append(f"{'n':>3} | {'E*, Дж':>10} | {'Зміна':>8} | {it_h:>7} | {ev_h:>9} | {tm_h:>8}")
+        lines.append(
+            f"{'n':>3} | {'E*, Дж':>10} | {'Зміна':>8} | {it_h:>7} | {ev_h:>9} | {tm_h:>8}"
+        )
     lines.append("-" * 76)
 
     base_e = series.baseline.optimal_energy
@@ -820,7 +914,11 @@ def export_series_n_txt(
         res = run.result
         pct = _fmt_pct(base_e, res.optimal_energy)
         if has_nd:
-            nd_s = f"{run.active_only_result.optimal_energy:.4f}" if run.active_only_result is not None else "—"
+            nd_s = (
+                f"{run.active_only_result.optimal_energy:.4f}"
+                if run.active_only_result is not None
+                else "—"
+            )
             lines.append(
                 f"{run.n_harmonics:>3} | {res.optimal_energy:>10.4f} | {nd_s:>10} | {pct:>8} | "
                 f"{eff_iters[idx]:>7} | {eff_evals[idx]:>9} | {eff_times[idx]:>8.2f}"
@@ -847,7 +945,7 @@ def export_series_n_txt(
             f"Точка насичення (плато): n = {p_run.n_harmonics}, "
             f"E* = {p_run.result.optimal_energy:.4f} Дж ({_fmt_pct(base_e, p_run.result.optimal_energy)})"
         )
-        
+
     filepath.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
@@ -884,7 +982,11 @@ def export_series_n_csv(
         writer.writerow(headers)
         for idx, run in enumerate(series.runs):
             res = run.result
-            pct = ((res.optimal_energy - base_e) / base_e * 100.0) if base_e > 1e-12 else 0.0
+            pct = (
+                ((res.optimal_energy - base_e) / base_e * 100.0)
+                if base_e > 1e-12
+                else 0.0
+            )
             row = [
                 str(run.n_harmonics),
                 f"{base_e:.6f}",
@@ -892,7 +994,11 @@ def export_series_n_csv(
                 f"{pct:.2f}",
             ]
             if has_nd:
-                nd_val = run.active_only_result.optimal_energy if run.active_only_result is not None else float("nan")
+                nd_val = (
+                    run.active_only_result.optimal_energy
+                    if run.active_only_result is not None
+                    else float("nan")
+                )
                 row.append(f"{nd_val:.6f}")
             row.extend(
                 [
@@ -910,12 +1016,25 @@ def export_series_n_csv(
                     ]
                 )
             row.append("1" if res.converged else "0")
-            
+
             if has_d1:
-                row.extend([f"{res.drive_1.c:.6f}", f"{res.drive_1.theta * scale:.6f}", f"{res.drive_1.k:.6f}"])
+                row.extend(
+                    [
+                        f"{res.drive_1.c:.6f}",
+                        f"{res.drive_1.theta * scale:.6f}",
+                        f"{res.drive_1.k:.6f}",
+                    ]
+                )
             if has_d2:
-                row.extend([f"{res.drive_2.c:.6f}", f"{res.drive_2.theta * scale:.6f}", f"{res.drive_2.k:.6f}"])
+                row.extend(
+                    [
+                        f"{res.drive_2.c:.6f}",
+                        f"{res.drive_2.theta * scale:.6f}",
+                        f"{res.drive_2.k:.6f}",
+                    ]
+                )
             writer.writerow(row)
+
 
 def export_methods_compare_txt(
     filepath: Path,
@@ -927,8 +1046,14 @@ def export_methods_compare_txt(
     setup = cmp_payload.setup
     op = setup.operation
     rec = cmp_payload.manipulator_record
-    mode_names = {"cycle": "Повний цикл", "phase1": "Лише фаза 1", "phase2": "Лише фаза 2"}
-    ws_text = "Warm Start (1 -> n)" if cmp_payload.warm_start else "старт з нуля (z = 0)"
+    mode_names = {
+        "cycle": "Повний цикл",
+        "phase1": "Лише фаза 1",
+        "phase2": "Лише фаза 2",
+    }
+    ws_text = (
+        "Warm Start (1 -> n)" if cmp_payload.warm_start else "старт з нуля (z = 0)"
+    )
     base_e = cmp_payload.baseline.optimal_energy
     best_run = min(cmp_payload.runs, key=lambda r: r.result.optimal_energy)
 
@@ -951,7 +1076,9 @@ def export_methods_compare_txt(
     ]
     for run in cmp_payload.runs:
         res = run.result
-        pct = ((res.optimal_energy - base_e) / base_e * 100.0) if base_e > 1e-12 else 0.0
+        pct = (
+            ((res.optimal_energy - base_e) / base_e * 100.0) if base_e > 1e-12 else 0.0
+        )
         conv = "так" if res.converged else "ліміт"
         lines.append(
             f"{run.method_name:<22} | {res.optimal_energy:>10.4f} | {pct:>+7.1f}% | "
@@ -1013,7 +1140,11 @@ def export_methods_compare_csv(
         writer.writerow(headers)
         for run in cmp_payload.runs:
             res = run.result
-            pct = ((res.optimal_energy - base_e) / base_e * 100.0) if base_e > 1e-12 else 0.0
+            pct = (
+                ((res.optimal_energy - base_e) / base_e * 100.0)
+                if base_e > 1e-12
+                else 0.0
+            )
             row = [
                 run.options.method,
                 run.method_name,
@@ -1027,9 +1158,21 @@ def export_methods_compare_csv(
                 "1" if res.converged else "0",
             ]
             if has_d1:
-                row.extend([f"{res.drive_1.c:.6f}", f"{res.drive_1.theta * scale:.6f}", f"{res.drive_1.k:.6f}"])
+                row.extend(
+                    [
+                        f"{res.drive_1.c:.6f}",
+                        f"{res.drive_1.theta * scale:.6f}",
+                        f"{res.drive_1.k:.6f}",
+                    ]
+                )
             if has_d2:
-                row.extend([f"{res.drive_2.c:.6f}", f"{res.drive_2.theta * scale:.6f}", f"{res.drive_2.k:.6f}"])
+                row.extend(
+                    [
+                        f"{res.drive_2.c:.6f}",
+                        f"{res.drive_2.theta * scale:.6f}",
+                        f"{res.drive_2.k:.6f}",
+                    ]
+                )
             writer.writerow(row)
 
 
@@ -1047,8 +1190,14 @@ def export_angle_series_txt(
     is_vertical = setup.get_g() > 0.0
     has_nd = any(e.run.active_only_result is not None for e in angle_series.entries)
 
-    mode_names = {"cycle": "Повний цикл", "phase1": "Лише фаза 1", "phase2": "Лише фаза 2"}
-    ws_text = "Warm Start (1 -> n)" if angle_series.warm_start else "старт з нуля (z = 0)"
+    mode_names = {
+        "cycle": "Повний цикл",
+        "phase1": "Лише фаза 1",
+        "phase2": "Лише фаза 2",
+    }
+    ws_text = (
+        "Warm Start (1 -> n)" if angle_series.warm_start else "старт з нуля (z = 0)"
+    )
 
     lines: list[str] = [
         "LinkLab — Зведений звіт дослідження за наборами крайових кутів",
@@ -1068,12 +1217,20 @@ def export_angle_series_txt(
         "-" * 92,
     ]
 
-    hdr_parts = [f"{'Набір':<14}", f"{'alpha_1':<15}", f"{'alpha_2':<15}", f"{'E0, Дж':>9}", f"{'E*, Дж':>9}"]
+    hdr_parts = [
+        f"{'Набір':<14}",
+        f"{'alpha_1':<15}",
+        f"{'alpha_2':<15}",
+        f"{'E0, Дж':>9}",
+        f"{'E*, Дж':>9}",
+    ]
     if has_nd:
         hdr_parts.append(f"{'Без прив.':>9}")
     if is_vertical:
         hdr_parts.extend([f"{'|dV|, Дж':>9}", f"{'E*/|dV|':>8}"])
-    hdr_parts.extend([f"{'Зміна':>8}", f"{'Ітер.':>6}", f"{'Обчисл.':>8}", f"{'Час, с':>7}"])
+    hdr_parts.extend(
+        [f"{'Зміна':>8}", f"{'Ітер.':>6}", f"{'Обчисл.':>8}", f"{'Час, с':>7}"]
+    )
     lines.append(" | ".join(hdr_parts))
     lines.append("-" * 92)
 
@@ -1094,13 +1251,24 @@ def export_angle_series_txt(
             f"{e1:>9.3f}",
         ]
         if has_nd:
-            nd_s = f"{entry.run.active_only_result.optimal_energy:.3f}" if entry.run.active_only_result else "—"
+            nd_s = (
+                f"{entry.run.active_only_result.optimal_energy:.3f}"
+                if entry.run.active_only_result
+                else "—"
+            )
             row_parts.append(f"{nd_s:>9}")
         if is_vertical:
             dv = entry.delta_v_bound
             ratio_s = f"{e1 / dv:.2f}x" if dv > 1e-9 else "—"
             row_parts.extend([f"{dv:>9.3f}", f"{ratio_s:>8}"])
-        row_parts.extend([f"{pct:>8}", f"{res.iterations:>6d}", f"{res.func_evals:>8d}", f"{res.elapsed_time:>7.2f}"])
+        row_parts.extend(
+            [
+                f"{pct:>8}",
+                f"{res.iterations:>6d}",
+                f"{res.func_evals:>8d}",
+                f"{res.elapsed_time:>7.2f}",
+            ]
+        )
         lines.append(" | ".join(row_parts))
 
     lines.append("-" * 92)
@@ -1110,7 +1278,9 @@ def export_angle_series_txt(
             "(сума |Delta V| за активними фазами). Із пасивними приводами можливе E* < |dV|."
         )
     else:
-        lines.append("Примітка: рух у горизонтальній площині (g = 0), тому потенціальна межа |dV| = 0.")
+        lines.append(
+            "Примітка: рух у горизонтальній площині (g = 0), тому потенціальна межа |dV| = 0."
+        )
 
     if setup.drive_1 is not None or setup.drive_2 is not None:
         lines.append("")
@@ -1213,13 +1383,24 @@ def export_angle_series_csv(
             )
             if has_d1:
                 if res.drive_1 is not None:
-                    row.extend([f"{res.drive_1.c:.6f}", f"{res.drive_1.theta * scale:.6f}", f"{res.drive_1.k:.6f}"])
+                    row.extend(
+                        [
+                            f"{res.drive_1.c:.6f}",
+                            f"{res.drive_1.theta * scale:.6f}",
+                            f"{res.drive_1.k:.6f}",
+                        ]
+                    )
                 else:
                     row.extend(["", "", ""])
             if has_d2:
                 if res.drive_2 is not None:
-                    row.extend([f"{res.drive_2.c:.6f}", f"{res.drive_2.theta * scale:.6f}", f"{res.drive_2.k:.6f}"])
+                    row.extend(
+                        [
+                            f"{res.drive_2.c:.6f}",
+                            f"{res.drive_2.theta * scale:.6f}",
+                            f"{res.drive_2.k:.6f}",
+                        ]
+                    )
                 else:
                     row.extend(["", "", ""])
             writer.writerow(row)
-                      

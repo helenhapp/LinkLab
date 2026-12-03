@@ -1,7 +1,8 @@
 """Порівняльний бенчмарк масштабування гармонік (1, 1/k, 1/k²) поверх ядра LinkLab.
 
 Перевіряє ефект перемасштабування змінних a_k = u_k / k^p, b_k = v_k / k^p
-для всіх трьох методів (Розенброк, Хук–Дживс, Пауелл) без редагування коду застосунку:
+(параметр OptimizerOptions.harmonic_scaling: 'none', 'inv_k', 'inv_k2' для p = 0, 1, 2)
+для всіх трьох методів (Розенброк, Хук–Дживс, Пауелл):
   - без пасивних приводів і з пасивними приводами (повний цикл / одна фаза);
   - із холодного старту (z̃ = 0), із Warm Start (1 → n) або в обох режимах;
   - із порівнянням E*, E*/|ΔV|, ΔE відносно базового масштабу 1, ітерацій, обчислень,
@@ -21,9 +22,8 @@ import json
 import math
 import sys
 import unicodedata
-from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Iterator, Optional
+from typing import Any, Optional
 
 import numpy as np
 
@@ -31,7 +31,6 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-import optimization  # noqa: E402
 from dynamics import (  # noqa: E402
     active_torques,
     compute_potential_energy_bounds,
@@ -48,6 +47,7 @@ from models import (  # noqa: E402
 )
 from optimization import (  # noqa: E402
     FastPhaseEnergy,
+    HARMONIC_SCALING_POWERS,
     OptimizerOptions,
     VALID_METHODS,
     optimize_operation,
@@ -101,31 +101,13 @@ def _power_label(power: float) -> str:
     return f"1/k^{power:g}"
 
 
-@contextmanager
-def _harmonic_scaling(num_phases: int, n_harmonics: int, power: float) -> Iterator[None]:
-    """Тимчасово задає масштаби гармонік 1 / k^power у optimization.build_scales.
-
-    Параметри пасивних приводів ідуть через синусоїдальний BoxTransform і не змінюються.
-    """
-    orig_build_scales = optimization.build_scales
-
-    def _scaled_build_scales(vector_len: Any, bounds_map: Any) -> np.ndarray:
-        scales = np.asarray(orig_build_scales(vector_len, bounds_map), dtype=float)
-        if not math.isclose(power, 0.0) and n_harmonics > 0:
-            k_vals = np.arange(1, n_harmonics + 1, dtype=float)
-            k_decay = 1.0 / (k_vals ** power)
-            phase_scale = np.tile(k_decay, 4)  # [a1, b1, a2, b2]
-            phase_size = 4 * n_harmonics
-            for p_i in range(num_phases):
-                start = p_i * phase_size
-                scales[start : start + phase_size] = phase_scale
-        return scales
-
-    setattr(optimization, "build_scales", _scaled_build_scales)
-    try:
-        yield
-    finally:
-        setattr(optimization, "build_scales", orig_build_scales)
+def _scaling_mode(power: float) -> str:
+    """Повертає режим OptimizerOptions.harmonic_scaling для степеня p у масштабі 1/k^p."""
+    for mode, mode_power in HARMONIC_SCALING_POWERS.items():
+        if math.isclose(power, mode_power):
+            return mode
+    supported = ", ".join(f"{p:g}" for p in HARMONIC_SCALING_POWERS.values())
+    raise ValueError(f"Степінь {power:g} не підтримується ядром. Доступні p: {supported}.")
 
 
 def _record_from_json_snapshot(json_path: Path) -> Optional[ManipulatorRecord]:
@@ -363,7 +345,6 @@ def _run_case(
     base_opts: OptimizerOptions,
 ) -> tuple[ExperimentResult, int, int, float]:
     """Запускає один тест і повертає (фінальний result, сумарні ітерації, обчислення, час)."""
-    num_phases = len(setup.get_phases())
     opts = OptimizerOptions(
         method=method,
         epsilon=base_opts.epsilon,
@@ -371,11 +352,11 @@ def _run_case(
         restarts=base_opts.restarts,
         seed=base_opts.seed,
         start_scale=base_opts.start_scale,
+        harmonic_scaling=_scaling_mode(power),
     )
 
     if start_mode == "cold":
-        with _harmonic_scaling(num_phases, n_harmonics, power):
-            res = optimize_operation(setup, n_harmonics=n_harmonics, options=opts)
+        res = optimize_operation(setup, n_harmonics=n_harmonics, options=opts)
         return res, int(res.iterations), int(res.func_evals), float(res.elapsed_time)
 
     # Warm Start (1 -> n)
@@ -384,13 +365,12 @@ def _run_case(
     tot_evals = 0
     tot_time = 0.0
     for step_n in range(1, n_harmonics + 1):
-        with _harmonic_scaling(num_phases, step_n, power):
-            res = optimize_operation(
-                setup,
-                n_harmonics=step_n,
-                initial_guess=prev_res,
-                options=opts,
-            )
+        res = optimize_operation(
+            setup,
+            n_harmonics=step_n,
+            initial_guess=prev_res,
+            options=opts,
+        )
         prev_res = res
         tot_iters += int(res.iterations)
         tot_evals += int(res.func_evals)
@@ -425,7 +405,7 @@ def main() -> None:
     parser.add_argument(
         "--powers",
         default="0,1,2",
-        help="Степені p у масштабі 1/k^p через кому (за замовч. '0,1,2').",
+        help="Степені p у масштабі 1/k^p через кому; підтримуються 0, 1, 2 (за замовч. '0,1,2').",
     )
     parser.add_argument(
         "--start",
@@ -462,6 +442,11 @@ def main() -> None:
             raise SystemExit(f"Невідомий метод '{m}'. Доступні: {VALID_METHODS}.")
 
     raw_powers = [float(tok) for tok in _parse_str_list(args.powers)]
+    for p in raw_powers:
+        try:
+            _scaling_mode(p)
+        except ValueError as error:
+            raise SystemExit(f"Помилка: {error}")
     powers = [0.0] + [p for p in raw_powers if not math.isclose(p, 0.0)]
 
     cfg = load_import_config(json_path)

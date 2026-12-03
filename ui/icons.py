@@ -79,17 +79,6 @@ DEFAULT_SVGS: dict[str, str] = {
 }
 
 
-def ensure_default_icons(assets_dir: Path) -> Path:
-    """Створює базові SVG-іконки в assets/icons/, якщо їх іще немає."""
-    icons_dir = assets_dir / "icons"
-    icons_dir.mkdir(parents=True, exist_ok=True)
-    for filename, content in DEFAULT_SVGS.items():
-        target = icons_dir / filename
-        if not target.exists():
-            target.write_text(content, encoding="utf-8")
-    return icons_dir
-
-
 def render_svg_pixmap(svg_path: Path, size: int = 18, color: Optional[str] = None) -> QPixmap:
     """Рендерить SVG у QPixmap з 2x-щільністю (чітко на Retina / HiDPI)."""
     raw = svg_path.read_text(encoding="utf-8")

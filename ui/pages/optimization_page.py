@@ -740,7 +740,7 @@ class OptimizationPage(QWidget):
         def _ui_to_rad(v: Optional[float]) -> Optional[float]:
             if v is None:
                 return None
-            return round(display_to_rad(v, self._angle_unit), 6)
+            return display_to_rad(v, self._angle_unit)
 
         a1_s, a1_e = self._alpha1_input.values()
         a2_s, a2_e = self._alpha2_input.values()

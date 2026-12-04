@@ -735,11 +735,13 @@ class OptimizationPage(QWidget):
         def _ui_to_deg(v: Optional[float]) -> Optional[float]:
             if v is None:
                 return None
-            return round(convert_angle(v, self._angle_unit, ANGLE_DEG), 6)
+            # Без округлення: пресет/«З Розрахунку» мають давати той самий старт, що й форма
+            return convert_angle(v, self._angle_unit, ANGLE_DEG)
 
         def _ui_to_rad(v: Optional[float]) -> Optional[float]:
             if v is None:
                 return None
+            # Без округлення: навіть похибка 1e-7 рад у θ змінює результат Warm Start
             return display_to_rad(v, self._angle_unit)
 
         a1_s, a1_e = self._alpha1_input.values()
@@ -3866,3 +3868,4 @@ class OptimizationPage(QWidget):
         self._right_outer_stack.setCurrentIndex(1)
         self._set_right_tab("results")
         self._export_btn.setEnabled(True)
+        

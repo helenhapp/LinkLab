@@ -2859,7 +2859,6 @@ class OptimizationPage(QWidget):
         )
         lay.addWidget(poly_sec)
 
-        # Дозволяємо виділяти й копіювати всі числа й тексти результатів (окрім клікабельних заголовків акордеонів)
         for lbl in host.findChildren(QLabel):
             if isinstance(lbl, _StatusDot) or isinstance(lbl.parentWidget(), QPushButton):
                 continue
